@@ -1,0 +1,219 @@
+export type EducationUnit = 'Pra Dasar' | 'SD' | 'SMP' | 'SMA';
+
+export type PraDasarLevel = 'Toddler' | 'Playgroup' | 'TK A' | 'TK B' | 'Inklusi';
+
+export type RegistrationPath =
+  | 'Beasiswa Prestasi'
+  | 'Early Bird'
+  | 'Pindahan'
+  | 'Gelombang 1'
+  | 'Gelombang 2';
+
+export type ProcedureContact = 'Ayah' | 'Bunda' | 'Keduanya';
+
+export type Gender = 'Laki-laki' | 'Perempuan';
+
+export type PaymentStatus =
+  | 'unpaid'
+  | 'pending_verification'
+  | 'verified'
+  | 'rejected';
+
+export type RegistrationStatus =
+  | 'draft'
+  | 'submitted'
+  | 'under_review'
+  | 'verified'
+  | 'accepted'
+  | 'rejected';
+
+export type UserRole = 'parent' | 'admin';
+
+export type PraDasarMultiFeeRule = 'highest' | 'sum_non_inclusion' | 'first';
+
+export interface UserProfile {
+  id: string;
+  email: string;
+  username: string;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ParentProfile {
+  id: string;
+  user_id: string;
+  father_name: string;
+  mother_name: string;
+  father_phone: string;
+  mother_phone: string;
+  address: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PaymentStatusHistoryItem {
+  id: string;
+  payment_id: string;
+  previous_status: PaymentStatus | null;
+  new_status: PaymentStatus;
+  notes: string | null;
+  changed_by_name: string;
+  created_at: string;
+}
+
+export interface PaymentRecord {
+  id: string;
+  registration_id: string;
+  payment_number: string;
+  payment_amount: number;
+  base_fee_amount: number;
+  inclusion_fee_amount: number;
+  payment_method: string;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  proof_file_path: string | null;
+  proof_file_name: string | null;
+  proof_file_mime: string | null;
+  payment_status: PaymentStatus;
+  verified_by: string | null;
+  verified_by_name?: string | null;
+  verified_at: string | null;
+  admin_notes: string | null;
+  created_at: string;
+  updated_at: string;
+  history?: PaymentStatusHistoryItem[];
+}
+
+export interface RegistrationRecord {
+  id: string;
+  registration_number: string;
+  parent_id: string;
+  parent_user_id: string;
+  academic_year: string;
+  registration_path: RegistrationPath;
+  procedure_contact: ProcedureContact;
+  information_sources: string[];
+  other_information_source: string;
+  student_name: string;
+  birth_place: string;
+  birth_date: string;
+  age: number;
+  age_label: string;
+  gender: Gender;
+  unit: EducationUnit;
+  education_levels: string[];
+  student_address: string;
+  special_needs: boolean;
+  special_needs_description: string;
+  previous_school: string;
+  sibling_count: number;
+  is_transfer: boolean;
+  transfer_previous_school: string;
+  transfer_last_grade: string;
+  transfer_reason: string;
+  registration_status: RegistrationStatus;
+  allow_parent_edit: boolean;
+  created_at: string;
+  updated_at: string;
+  parent_profile?: ParentProfile;
+  parent_email?: string;
+  parent_username?: string;
+  payment?: PaymentRecord;
+}
+
+export interface SchoolSettings {
+  id: string;
+  academic_year: string;
+  registration_open: boolean;
+  registration_start: string;
+  registration_end: string;
+  available_paths: RegistrationPath[];
+  pra_dasar_multi_fee_rule: PraDasarMultiFeeRule;
+  bank_name: string;
+  account_number: string;
+  account_holder: string;
+  unit_levels: Record<EducationUnit, string[]>;
+  updated_at: string;
+}
+
+export interface SchoolQuota {
+  id: string;
+  academic_year: string;
+  unit: EducationUnit;
+  quota: number;
+  updated_at: string;
+}
+
+export interface RegistrationFeeConfig {
+  id: string;
+  unit: EducationUnit;
+  education_level: string;
+  fee_amount: number;
+  additional_inclusion_fee: number;
+  academic_year: string;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  content: string;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface PublicQuotaStat {
+  unit: EducationUnit;
+  quota: number;
+  verified_count: number;
+  total_submitted_count: number;
+  remaining_quota: number;
+}
+
+export interface PublicDashboardOverview {
+  settings: SchoolSettings;
+  quotas: PublicQuotaStat[];
+  fees: RegistrationFeeConfig[];
+  announcements: Announcement[];
+  total_verified_registrants: number;
+  total_submitted_registrants: number;
+}
+
+export interface RegistrationDraft {
+  step: number;
+  email: string;
+  username: string;
+  registration_path: RegistrationPath;
+  procedure_contact: ProcedureContact;
+  information_sources: string[];
+  other_information_source: string;
+  student_name: string;
+  birth_place: string;
+  birth_date: string;
+  gender: Gender;
+  unit: EducationUnit;
+  education_levels: string[];
+  student_address: string;
+  special_needs: boolean;
+  special_needs_description: string;
+  previous_school: string;
+  sibling_count: number;
+  is_transfer: boolean;
+  transfer_previous_school: string;
+  transfer_last_grade: string;
+  transfer_reason: string;
+  father_name: string;
+  father_phone: string;
+  mother_name: string;
+  mother_phone: string;
+  saved_at: string;
+}
+
+export interface FeeBreakdown {
+  baseFee: number;
+  inclusionFee: number;
+  totalFee: number;
+  items: Array<{ label: string; amount: number }>;
+  note: string;
+}

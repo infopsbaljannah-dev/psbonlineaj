@@ -1,0 +1,6 @@
+{
+  "name": "PSB Online Sekolah IAS Al-Jannah",
+  "description": "Sistem Penerimaan Siswa Baru (PSB) Online terintegrasi untuk Sekolah IAS Al-Jannah (Pra Dasar, SD, SMP, SMA) dengan pendaftaran multi-tahap, verifikasi pembayaran, dan cetak nota.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
