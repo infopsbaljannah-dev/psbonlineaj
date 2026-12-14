@@ -34,6 +34,7 @@ import {
   ALLOWED_UPLOAD_EXTENSIONS,
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  evaluateParentLoginAccess,
   exportRegistrationsToCSV,
   MAX_UPLOAD_SIZE_BYTES,
   validateEmail,
@@ -132,6 +133,25 @@ function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunctio
   if (!user || !user.is_active) {
     res.status(403).json({ error: 'Akun tidak aktif atau tidak ditemukan.' });
     return;
+  }
+  if (user.role === 'parent') {
+    const parentRegs = db.registrations
+      .filter((r) => r.parent_user_id === user.id)
+      .map((r) => ({
+        registration_status: r.registration_status,
+        payment: db.payments.find((p) => p.registration_id === r.id) || null,
+      }));
+    const access = evaluateParentLoginAccess(parentRegs, user.is_active);
+    if (!access.allowed) {
+      res.status(403).json({
+        error: access.message,
+        code:
+          access.reason === 'pending_verification'
+            ? 'PENDING_ADMIN_VERIFICATION'
+            : 'ACCOUNT_DISABLED',
+      });
+      return;
+    }
   }
   req.authUser = user;
   next();
@@ -281,19 +301,38 @@ async function startServer(): Promise<void> {
       return;
     }
 
-    if (!user.is_active) {
-      res.status(403).json({
-        error: 'Akun Anda sedang dinonaktifkan oleh administrator sekolah.',
-      });
-      return;
-    }
-
     if (expectedRole && user.role !== expectedRole) {
       res.status(403).json({
         error:
           expectedRole === 'admin'
             ? 'Akun ini bukan akun administrator.'
             : 'Silakan login melalui portal administrator.',
+      });
+      return;
+    }
+
+    if (user.role === 'parent') {
+      const parentRegs = db.registrations
+        .filter((r) => r.parent_user_id === user.id)
+        .map((r) => ({
+          registration_status: r.registration_status,
+          payment: db.payments.find((p) => p.registration_id === r.id) || null,
+        }));
+      const access = evaluateParentLoginAccess(parentRegs, user.is_active);
+      if (!access.allowed) {
+        res.status(403).json({
+          error: access.message,
+          code:
+            access.reason === 'pending_verification'
+              ? 'PENDING_ADMIN_VERIFICATION'
+              : 'ACCOUNT_DISABLED',
+        });
+        return;
+      }
+    } else if (!user.is_active) {
+      res.status(403).json({
+        error: 'Akun Anda sedang dinonaktifkan oleh administrator sekolah.',
+        code: 'ACCOUNT_DISABLED',
       });
       return;
     }
@@ -719,9 +758,11 @@ async function startServer(): Promise<void> {
 
     saveDatabase(db);
 
-    const token = signToken(userRecord, false);
+    const pendingVerification = !existingUser;
+    const token = pendingVerification ? '' : signToken(userRecord, false);
     res.status(201).json({
       token,
+      pendingVerification,
       user: sanitizeUser(userRecord),
       parentProfile,
       registration: enrichRegistration(db, newReg),
@@ -949,6 +990,10 @@ async function startServer(): Promise<void> {
     if (decision === 'verified') {
       reg.registration_status = 'verified';
       reg.allow_parent_edit = false;
+      const parentUser = db.users.find((u) => u.id === reg.parent_user_id);
+      if (parentUser) {
+        parentUser.is_active = true;
+      }
     } else {
       reg.registration_status = 'submitted';
       reg.allow_parent_edit = true;
@@ -980,6 +1025,12 @@ async function startServer(): Promise<void> {
     const status = req.body?.registration_status as RegistrationStatus | undefined;
     if (status && ['draft', 'submitted', 'under_review', 'verified', 'accepted', 'rejected'].includes(status)) {
       reg.registration_status = status;
+      if (status === 'verified' || status === 'accepted') {
+        const parentUser = db.users.find((u) => u.id === reg.parent_user_id);
+        if (parentUser) {
+          parentUser.is_active = true;
+        }
+      }
     }
     if (typeof req.body?.allow_parent_edit === 'boolean') {
       reg.allow_parent_edit = req.body.allow_parent_edit;

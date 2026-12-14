@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Loader2, LogIn } from 'lucide-react';
+import { ArrowLeft, Clock, Eye, EyeOff, KeyRound, Loader2, LogIn } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -17,7 +17,10 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
   const [rememberMe, setRememberMe] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errorState, setErrorState] = useState<{
+    message: string;
+    isPendingVerification: boolean;
+  } | null>(null);
 
   // Forgot Password state
   const [resetOpen, setResetOpen] = useState(false);
@@ -27,9 +30,12 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
+    setErrorState(null);
     if (!identifier.trim() || !password) {
-      setError('Email atau username dan password wajib diisi.');
+      setErrorState({
+        message: 'Email atau username dan password wajib diisi.',
+        isPendingVerification: false,
+      });
       return;
     }
     setSubmitting(true);
@@ -39,8 +45,16 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
       onNavigate('/dashboard');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal masuk ke akun.';
-      setError(msg);
-      showToast('Login gagal', msg, 'error');
+      const code = (err as Error & { code?: string })?.code;
+      const isPendingVerification =
+        code === 'PENDING_ADMIN_VERIFICATION' ||
+        msg.toLowerCase().includes('menunggu verifikasi admin');
+      setErrorState({ message: msg, isPendingVerification });
+      showToast(
+        isPendingVerification ? 'Menunggu Verifikasi Admin' : 'Login gagal',
+        msg,
+        isPendingVerification ? 'info' : 'error'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -88,14 +102,29 @@ export function LoginPage({ onNavigate }: LoginPageProps) {
             </div>
           </div>
 
-          {error && (
-            <div
-              role="alert"
-              className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-            >
-              {error}
-            </div>
-          )}
+          {errorState &&
+            (errorState.isPendingVerification ? (
+              <div
+                role="alert"
+                data-testid="pending-verification-alert"
+                className="mt-5 flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-xs text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-400" />
+                <div>
+                  <p className="font-bold text-amber-900 dark:text-amber-200">
+                    Menunggu Verifikasi Admin
+                  </p>
+                  <p className="mt-1 leading-relaxed">{errorState.message}</p>
+                </div>
+              </div>
+            ) : (
+              <div
+                role="alert"
+                className="mt-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+              >
+                {errorState.message}
+              </div>
+            ))}
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4">
             <div>

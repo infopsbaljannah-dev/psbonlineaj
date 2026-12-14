@@ -221,13 +221,13 @@ export function WelcomePage({ onNavigate }: WelcomePageProps) {
           </div>
 
           <div className="lg:col-span-6">
-            <div className="relative h-80 overflow-hidden rounded-2xl border border-stone-200 sm:h-96 lg:h-full dark:border-stone-800">
+            <div className="relative h-80 overflow-hidden rounded-2xl border border-stone-200 sm:h-96 lg:min-h-[420px] lg:h-full dark:border-stone-800">
               <ImageWithFallback
-                src="/src/assets/images/hero_al_jannah_campus_1795838492319.jpg"
-                alt="Lingkungan kampus hijau Sekolah IAS Al-Jannah"
-                className="h-full w-full object-cover"
+                src="/assets/aistudio/gedung-sekolah-AJ_591559c2.jpg"
+                alt="Gedung Sekolah IAS Al-Jannah (Pra Dasar, SD, SMP, dan SMA)"
+                className="h-full w-full object-cover object-center"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/35 to-transparent" />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 to-transparent" />
               <div className="absolute bottom-0 left-0 right-0 p-6 text-white">
                 <p className="text-xs font-medium text-amber-300">
                   Sekolah Islam · Alam · Sains

@@ -27,6 +27,7 @@ import type {
 import {
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  evaluateParentLoginAccess,
   exportRegistrationsToCSV,
 } from '../utils/psbLogic';
 import {
@@ -38,6 +39,7 @@ import {
 
 export interface AuthResponse {
   token: string;
+  pendingVerification?: boolean;
   user: UserProfile;
   parentProfile: ParentProfile | null;
 }
@@ -113,7 +115,13 @@ async function apiRequest<T>(
     throw new Error('Respons server tidak valid.');
   }
   if (!res.ok) {
-    throw new Error(String(data.error || `Terjadi kesalahan (${res.status}).`));
+    const err = new Error(String(data.error || `Terjadi kesalahan (${res.status}).`)) as Error & {
+      code?: string;
+    };
+    if (typeof data.code === 'string') {
+      err.code = data.code;
+    }
+    throw err;
   }
   return data as T;
 }
@@ -337,10 +345,6 @@ export const psbService = {
         };
       }
 
-      if (!profile.is_active) {
-        await supabase.auth.signOut();
-        throw new Error('Akun Anda sedang dinonaktifkan oleh administrator.');
-      }
       if (expectedRole && profile.role !== expectedRole) {
         await supabase.auth.signOut();
         throw new Error(
@@ -348,6 +352,41 @@ export const psbService = {
             ? 'Akun ini tidak memiliki hak akses administrator.'
             : 'Silakan masuk melalui portal administrator.'
         );
+      }
+
+      if (profile.role === 'parent') {
+        const { data: parentRegs, error: regCheckErr } = await supabase
+          .from('registrations')
+          .select('id, registration_status, payment:payments(payment_status)')
+          .eq('parent_user_id', authData.user.id);
+        if (regCheckErr) {
+          await supabase.auth.signOut();
+          throw new Error(
+            formatSupabaseReadableError(
+              regCheckErr,
+              'Gagal memeriksa status verifikasi pendaftaran Anda.'
+            )
+          );
+        }
+        const normalizedRegs = (parentRegs || []).map((row) => ({
+          registration_status: row.registration_status as RegistrationStatus,
+          payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
+        }));
+        const access = evaluateParentLoginAccess(normalizedRegs, profile.is_active);
+        if (!access.allowed) {
+          await supabase.auth.signOut();
+          const err = new Error(
+            access.message || 'Akun Anda masih menunggu verifikasi admin.'
+          ) as Error & { code?: string };
+          err.code =
+            access.reason === 'pending_verification'
+              ? 'PENDING_ADMIN_VERIFICATION'
+              : 'ACCOUNT_DISABLED';
+          throw err;
+        }
+      } else if (!profile.is_active) {
+        await supabase.auth.signOut();
+        throw new Error('Akun Anda sedang dinonaktifkan oleh administrator.');
       }
 
       const { data: parentProfile } = await supabase
@@ -561,8 +600,15 @@ export const psbService = {
         created_at: new Date().toISOString(),
       };
 
+      const isNewUnverifiedRegistration = !token;
+      if (isNewUnverifiedRegistration) {
+        // Orang tua baru dapat login setelah diverifikasi oleh administrator
+        await supabase.auth.signOut();
+      }
+
       return {
-        token: activeSessionToken || '',
+        token: isNewUnverifiedRegistration ? '' : activeSessionToken || '',
+        pendingVerification: isNewUnverifiedRegistration,
         user: resolvedUser,
         parentProfile: (parentProfile as ParentProfile) || null,
         registration: created,
@@ -776,14 +822,23 @@ export const psbService = {
       if (payErr) throw new Error(formatSupabaseReadableError(payErr, 'Gagal memverifikasi pembayaran di Supabase.'));
       if (!pay) throw new Error('Data pembayaran tidak ditemukan atau Anda tidak memiliki izin verifikasi admin.');
 
-      const { error: regErr } = await supabase
+      const { data: updatedReg, error: regErr } = await supabase
         .from('registrations')
         .update({
           registration_status: decision === 'verified' ? 'verified' : 'submitted',
           allow_parent_edit: decision !== 'verified',
         })
-        .eq('id', pay.registration_id);
+        .eq('id', pay.registration_id)
+        .select('parent_user_id')
+        .maybeSingle();
       if (regErr) throw new Error(formatSupabaseReadableError(regErr, 'Gagal memperbarui status pendaftaran.'));
+
+      if (decision === 'verified' && updatedReg?.parent_user_id) {
+        await supabase
+          .from('profiles')
+          .update({ is_active: true })
+          .eq('id', updatedReg.parent_user_id);
+      }
 
       await supabase.from('payment_status_history').insert({
         payment_id: paymentId,
@@ -823,6 +878,9 @@ export const psbService = {
         .maybeSingle();
       if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal memperbarui status pendaftaran.'));
       if (!data) throw new Error('Data pendaftaran tidak ditemukan atau hak akses admin diperlukan.');
+      if ((registration_status === 'verified' || registration_status === 'accepted') && data.parent_user_id) {
+        await supabase.from('profiles').update({ is_active: true }).eq('id', data.parent_user_id);
+      }
       return data as RegistrationRecord;
     }
 

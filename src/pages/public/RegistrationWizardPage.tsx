@@ -563,11 +563,13 @@ export function RegistrationWizardPage({
         proofFile
       );
 
-      setSession({
-        token: result.token,
-        user: result.user,
-        parentProfile: result.parentProfile,
-      });
+      if (result.token && !result.pendingVerification) {
+        setSession({
+          token: result.token,
+          user: result.user,
+          parentProfile: result.parentProfile,
+        });
+      }
       try {
         localStorage.removeItem(DRAFT_STORAGE_KEY);
       } catch {
@@ -576,7 +578,9 @@ export function RegistrationWizardPage({
       setSubmittedRecord(result.registration);
       showToast(
         'Pendaftaran berhasil dikirim!',
-        `Nomor Pendaftaran: ${result.registration.registration_number}`,
+        result.pendingVerification
+          ? `Nomor ${result.registration.registration_number} tersimpan. Menunggu verifikasi admin sebelum login.`
+          : `Nomor Pendaftaran: ${result.registration.registration_number}`,
         'success'
       );
     } catch (err) {
@@ -651,7 +655,7 @@ export function RegistrationWizardPage({
               Pendaftaran Berhasil Dikirim
             </h1>
             <p className="mt-2 text-sm text-stone-600 dark:text-stone-300">
-              Data calon siswa <strong>{submittedRecord.student_name}</strong> telah tersimpan dalam sistem PSB Sekolah IAS Al-Jannah dan saat ini <strong>sedang menunggu proses verifikasi pembayaran</strong>.
+              Data calon siswa <strong>{submittedRecord.student_name}</strong> telah tersimpan dalam sistem PSB Sekolah IAS Al-Jannah dan saat ini <strong>sedang menunggu verifikasi administrator</strong>.
             </p>
 
             <div className="mt-6 rounded-xl border border-stone-200 bg-stone-50 p-5 dark:border-stone-800 dark:bg-[#0B120E]">
@@ -666,15 +670,44 @@ export function RegistrationWizardPage({
               </p>
             </div>
 
+            {!user && (
+              <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-left text-xs leading-relaxed text-amber-950 dark:border-amber-800/80 dark:bg-amber-950/40 dark:text-amber-100">
+                <p className="font-semibold">Status Akun: Menunggu Verifikasi Admin</p>
+                <p className="mt-1">
+                  Setelah admin memverifikasi pembayaran/pendaftaran Anda, Anda dapat langsung masuk melalui halaman Login Orang Tua menggunakan email atau username serta password yang baru saja didaftarkan.
+                </p>
+              </div>
+            )}
+
             <div className="mt-7 flex flex-wrap justify-center gap-3">
-              <button
-                type="button"
-                onClick={() => onNavigate('/dashboard')}
-                className="inline-flex items-center gap-2 rounded-xl bg-emerald-800 px-6 py-3 text-sm font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
-              >
-                <span>Buka Dashboard Orang Tua</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
+              {user ? (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/dashboard')}
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-800 px-6 py-3 text-sm font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
+                >
+                  <span>Buka Dashboard Orang Tua</span>
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/login')}
+                    className="inline-flex items-center gap-2 rounded-xl bg-emerald-800 px-6 py-3 text-sm font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
+                  >
+                    <span>Login Orang Tua</span>
+                    <ArrowRight className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/')}
+                    className="inline-flex items-center gap-2 rounded-xl border border-stone-300 px-5 py-3 text-sm font-semibold text-stone-700 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                  >
+                    <span>Kembali ke Beranda</span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </main>

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  evaluateParentLoginAccess,
   exportRegistrationsToCSV,
   formatCurrencyIDR,
   formatRegistrationNumber,
@@ -135,3 +136,46 @@ test('validateUsername accepts admin usernames with spaces', () => {
   assert.equal(validateUsername('admin1 psb').valid, true);
   assert.equal(validateUsername('abc').valid, false);
 });
+
+test('evaluateParentLoginAccess blocks unverified parents and allows verified or accepted parents', () => {
+  const pending = evaluateParentLoginAccess(
+    [{ registration_status: 'submitted', payment: { payment_status: 'pending_verification' } }],
+    true
+  );
+  assert.equal(pending.allowed, false);
+  assert.equal(pending.reason, 'pending_verification');
+  assert.ok(pending.message?.toLowerCase().includes('menunggu verifikasi admin'));
+
+  const noRegs = evaluateParentLoginAccess([], true);
+  assert.equal(noRegs.allowed, false);
+  assert.equal(noRegs.reason, 'pending_verification');
+
+  const verifiedPayment = evaluateParentLoginAccess(
+    [{ registration_status: 'submitted', payment: { payment_status: 'verified' } }],
+    true
+  );
+  assert.equal(verifiedPayment.allowed, true);
+
+  const verifiedReg = evaluateParentLoginAccess(
+    [{ registration_status: 'verified', payment: { payment_status: 'pending_verification' } }],
+    true
+  );
+  assert.equal(verifiedReg.allowed, true);
+
+  const acceptedSecondChild = evaluateParentLoginAccess(
+    [
+      { registration_status: 'submitted', payment: { payment_status: 'pending_verification' } },
+      { registration_status: 'accepted', payment: { payment_status: 'verified' } },
+    ],
+    true
+  );
+  assert.equal(acceptedSecondChild.allowed, true);
+
+  const disabledUser = evaluateParentLoginAccess(
+    [{ registration_status: 'verified', payment: { payment_status: 'verified' } }],
+    false
+  );
+  assert.equal(disabledUser.allowed, false);
+  assert.equal(disabledUser.reason, 'disabled');
+});
+

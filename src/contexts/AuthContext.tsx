@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { psbService, type AuthResponse } from '../services/psbService';
-import type { ParentProfile, UserProfile, UserRole } from '../types/psb';
+import type { ParentProfile, RegistrationStatus, UserProfile, UserRole } from '../types/psb';
+import { evaluateParentLoginAccess } from '../utils/psbLogic';
 
 interface AuthContextValue {
   user: UserProfile | null;
@@ -46,8 +47,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             supabase!.from('parent_profiles').select('*').eq('user_id', session.user.id).maybeSingle(),
           ]);
           if (active && profile) {
+            const typedProfile = profile as UserProfile;
+            if (typedProfile.role === 'parent') {
+              const { data: parentRegs } = await supabase!
+                .from('registrations')
+                .select('id, registration_status, payment:payments(payment_status)')
+                .eq('parent_user_id', session.user.id);
+              const normalizedRegs = (parentRegs || []).map((row) => ({
+                registration_status: row.registration_status as RegistrationStatus,
+                payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
+              }));
+              const access = evaluateParentLoginAccess(normalizedRegs, Boolean(typedProfile.is_active));
+              if (!access.allowed) {
+                await supabase!.auth.signOut();
+                return;
+              }
+            }
             setToken(session.access_token);
-            setUser(profile as UserProfile);
+            setUser(typedProfile);
             setParentProfile((pp as ParentProfile) || null);
           }
         }

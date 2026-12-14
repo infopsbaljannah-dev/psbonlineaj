@@ -370,3 +370,46 @@ export function exportRegistrationsToCSV(records: RegistrationRecord[]): string 
     .map((row) => row.map((cell) => escapeCsvCell(cell)).join(','))
     .join('\r\n');
 }
+
+export interface ParentVerificationCheckInput {
+  registration_status?: RegistrationStatus | string | null;
+  payment?: { payment_status?: PaymentStatus | string | null } | null;
+}
+
+export interface ParentLoginAccessResult {
+  allowed: boolean;
+  reason?: 'pending_verification' | 'disabled';
+  message?: string;
+}
+
+export function evaluateParentLoginAccess(
+  registrations: ParentVerificationCheckInput[],
+  isActive: boolean
+): ParentLoginAccessResult {
+  if (!isActive) {
+    return {
+      allowed: false,
+      reason: 'disabled',
+      message: 'Akun Anda sedang dinonaktifkan oleh administrator sekolah.',
+    };
+  }
+
+  const hasVerifiedRegistration = registrations.some(
+    (r) =>
+      r.registration_status === 'verified' ||
+      r.registration_status === 'accepted' ||
+      r.payment?.payment_status === 'verified'
+  );
+
+  if (!hasVerifiedRegistration) {
+    return {
+      allowed: false,
+      reason: 'pending_verification',
+      message:
+        'Akun Anda belum dapat masuk karena masih menunggu verifikasi admin. Anda dapat langsung login setelah pendaftaran/pembayaran diverifikasi oleh administrator.',
+    };
+  }
+
+  return { allowed: true };
+}
+
