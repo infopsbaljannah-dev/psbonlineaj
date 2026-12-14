@@ -111,8 +111,8 @@ Akun administrator **tidak pernah** dapat didaftarkan melalui halaman pendaftara
 2. Buka **SQL Editor** dan jalankan query berikut (ganti email sesuai akun admin resmi):
    ```sql
    update public.profiles
-   set role = 'admin', username = 'admin_psb'
-   where lower(email) = lower('admin@ias-aljannah.sch.id');
+   set role = 'admin', username = 'admin psb aj'
+   where lower(email) = lower('infopsbaljannah@gmail.com');
    ```
 3. Verifikasi bahwa role sudah berubah menjadi `admin`:
    ```sql

@@ -90,10 +90,10 @@ export function validateUsername(username: string): { valid: boolean; error?: st
   if (trimmed.length < 4 || trimmed.length > 32) {
     return { valid: false, error: 'Username harus 4 hingga 32 karakter.' };
   }
-  if (!/^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+  if (!/^[a-zA-Z0-9 ._-]+$/.test(trimmed)) {
     return {
       valid: false,
-      error: 'Username hanya boleh berisi huruf, angka, titik, garis bawah, atau tanda hubung.',
+      error: 'Username hanya boleh berisi huruf, angka, spasi, titik, garis bawah, atau tanda hubung.',
     };
   }
   return { valid: true };

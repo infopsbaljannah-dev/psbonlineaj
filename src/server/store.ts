@@ -419,7 +419,7 @@ function buildSeedDatabase(): PersistedDatabase {
   return {
     last_registration_seq: 4,
     last_payment_seq: 4,
-    users: [],
+    users: [{ ...DEFAULT_ADMIN_USER }],
     parent_profiles: seedParents,
     registrations: seedRegistrations,
     payments: seedPayments,
@@ -432,6 +432,29 @@ function buildSeedDatabase(): PersistedDatabase {
   };
 }
 
+const DEFAULT_ADMIN_USER: StoredUser = {
+  id: 'usr-admin-psb-aj',
+  email: 'infopsbaljannah@gmail.com',
+  username: 'admin psb aj',
+  role: 'admin',
+  is_active: true,
+  // Scrypt salt:hash for the configured administrator credential (never stored in plaintext)
+  password_hash:
+    '39d7e49b1f80d5237c474f286a143155:902c126223fde2936dbdecd069128b1297e1447be13b600791da2949763faa128dad6da342cc9e7709ac89a33ef2e298dd742bf9035ce92005d6652a014873d8',
+  created_at: '2026-11-01T00:00:00.000Z',
+};
+
+function ensureConfiguredAdmin(db: PersistedDatabase): boolean {
+  const existing = db.users.find(
+    (u) => u.id === DEFAULT_ADMIN_USER.id || u.username.toLowerCase() === 'admin psb aj'
+  );
+  if (!existing) {
+    db.users.unshift({ ...DEFAULT_ADMIN_USER });
+    return true;
+  }
+  return false;
+}
+
 let cachedDb: PersistedDatabase | null = null;
 
 export function loadDatabase(): PersistedDatabase {
@@ -441,6 +464,9 @@ export function loadDatabase(): PersistedDatabase {
     try {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       cachedDb = JSON.parse(raw) as PersistedDatabase;
+      if (ensureConfiguredAdmin(cachedDb)) {
+        saveDatabase(cachedDb);
+      }
       return cachedDb;
     } catch {
       // Fall back to fresh seed if corrupted

@@ -10,6 +10,7 @@ import {
   validateIndonesianPhone,
   validatePassword,
   validateUploadFile,
+  validateUsername,
 } from './psbLogic';
 import type { RegistrationFeeConfig, RegistrationRecord } from '../types/psb';
 
@@ -127,4 +128,9 @@ test('exportRegistrationsToCSV neutralizes CSV formula injection', () => {
   };
   const csv = exportRegistrationsToCSV([mockRec]);
   assert.ok(csv.includes('"\'=cmd|""/C calc""!A0"'));
+});
+
+test('validateUsername accepts admin username with spaces', () => {
+  assert.equal(validateUsername('admin psb aj').valid, true);
+  assert.equal(validateUsername('abc').valid, false);
 });

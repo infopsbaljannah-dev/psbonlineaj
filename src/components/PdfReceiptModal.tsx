@@ -27,21 +27,44 @@ export function PdfReceiptModal({ open, mode, registration, onClose }: PdfReceip
     window.print();
   };
 
-  const handleDownloadPdf = () => {
+  const handleDownloadPdf = async () => {
     const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
     const left = 18;
     let y = 20;
 
+    let textX = left;
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('logo load failed'));
+        img.src = '/assets/aistudio/logo-AJ-rapor_c08ed6e7.png';
+      });
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth || 200;
+      canvas.height = img.naturalHeight || 200;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        doc.addImage(dataUrl, 'PNG', left, 12, 14, 14);
+        textX = left + 18;
+      }
+    } catch {
+      // Continue cleanly without image if unavailable
+    }
+
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(14);
     doc.setTextColor(15, 81, 50);
-    doc.text('SEKOLAH IAS AL-JANNAH', left, y);
+    doc.text('SEKOLAH IAS AL-JANNAH', textX, y);
     y += 6;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(90, 90, 90);
-    doc.text('Sistem Penerimaan Siswa Baru (PSB Online) · Jl. Jambore No. 4, Harjamukti, Cimanggis, Depok', left, y);
-    y += 4;
+    doc.text('Sistem Penerimaan Siswa Baru (PSB Online) · Jl. Jambore No. 4, Harjamukti, Cimanggis, Depok', textX, y);
+    y += 5;
     doc.setDrawColor(15, 81, 50);
     doc.setLineWidth(0.6);
     doc.line(left, y, 192, y);
