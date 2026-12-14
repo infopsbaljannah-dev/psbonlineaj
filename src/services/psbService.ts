@@ -10,6 +10,7 @@ import type {
   AcademicYearSummary,
   Announcement,
   BackupLogEntry,
+  ParentExtendedProfile,
   ParentProfile,
   PaymentRecord,
   PublicDashboardOverview,
@@ -20,6 +21,10 @@ import type {
   SchoolQuota,
   SchoolSettings,
   SqlQueryResult,
+  StudentDocumentItem,
+  StudentDocumentType,
+  StudentExtendedProfile,
+  StudentHealthProfile,
   SupabaseConnectionConfig,
   UserProfile,
   UserRole,
@@ -27,6 +32,7 @@ import type {
 import {
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  computeDossierCompletion,
   evaluateParentLoginAccess,
   exportRegistrationsToCSV,
 } from '../utils/psbLogic';
@@ -55,6 +61,7 @@ export interface AdminDashboardPayload {
       father_name?: string;
       mother_name?: string;
       registrations_count?: number;
+      verified_registrations_count?: number;
     }
   >;
 }
@@ -165,6 +172,28 @@ function formatSupabaseReadableError(err: { code?: string; message?: string } | 
   return msg || fallback;
 }
 
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const msg = (err.message || '').toLowerCase();
+  return (
+    err.code === '42P01' ||
+    err.code === 'PGRST205' ||
+    msg.includes('does not exist') ||
+    msg.includes('could not find the table')
+  );
+}
+
+function parseStorageLocation(rawPath: string): { bucket: string; objectPath: string } {
+  const sepIndex = rawPath.indexOf('::');
+  if (sepIndex > 0) {
+    return {
+      bucket: rawPath.slice(0, sepIndex),
+      objectPath: rawPath.slice(sepIndex + 2),
+    };
+  }
+  return { bucket: 'payment-proofs', objectPath: rawPath };
+}
+
 export const psbService = {
   isSupabaseMode(): boolean {
     return isSupabaseConfigured && supabase !== null;
@@ -273,19 +302,20 @@ export const psbService = {
         const { data: resolvedEmail, error: resErr } = await supabase.rpc('resolve_login_email', {
           identifier: emailToUse,
         });
-        if (resErr) {
-          const msg = resErr.message || '';
-          if (resErr.code === '42501' || msg.toLowerCase().includes('permission denied')) {
-            throw new Error(
-              'Izin fungsi login Supabase (resolve_login_email) belum aktif. Jalankan skrip GRANT EXECUTE di SQL Editor Supabase, atau login sementara menggunakan alamat email.'
-            );
-          }
-          throw new Error('Username tidak ditemukan atau akun tidak aktif.');
+        if (resolvedEmail) {
+          emailToUse = String(resolvedEmail);
+        } else if (
+          resErr &&
+          (resErr.code === '42501' || (resErr.message || '').toLowerCase().includes('permission denied'))
+        ) {
+          throw new Error(
+            'Izin fungsi login Supabase (resolve_login_email) belum aktif. Jalankan Migrasi 002 di SQL Editor Supabase, atau masuk menggunakan alamat email.'
+          );
+        } else {
+          throw new Error(
+            'Username tidak ditemukan atau akun belum aktif di database. Periksa kembali username Anda atau coba masuk menggunakan alamat email.'
+          );
         }
-        if (!resolvedEmail) {
-          throw new Error('Username tidak ditemukan atau akun tidak aktif.');
-        }
-        emailToUse = resolvedEmail;
       }
 
       const { data: authData, error: authErr } = await supabase.auth.signInWithPassword({
@@ -293,6 +323,12 @@ export const psbService = {
         password,
       });
       if (authErr || !authData.user || !authData.session) {
+        const msg = (authErr?.message || '').toLowerCase();
+        if (msg.includes('email not confirmed')) {
+          throw new Error(
+            'Email akun belum dikonfirmasi pada Supabase Auth. Nonaktifkan "Confirm email" di Supabase Dashboard → Authentication → Providers → Email atau konfirmasi akun melalui menu Users.'
+          );
+        }
         throw new Error('Email/username atau password salah.');
       }
 
@@ -357,7 +393,7 @@ export const psbService = {
       if (profile.role === 'parent') {
         const { data: parentRegs, error: regCheckErr } = await supabase
           .from('registrations')
-          .select('id, registration_status, payment:payments(payment_status)')
+          .select('id, registration_status')
           .eq('parent_user_id', authData.user.id);
         if (regCheckErr) {
           await supabase.auth.signOut();
@@ -368,9 +404,22 @@ export const psbService = {
             )
           );
         }
+        const regIds = (parentRegs || []).map((r) => r.id);
+        let paymentsByReg = new Map<string, string>();
+        if (regIds.length > 0) {
+          const { data: payRows } = await supabase
+            .from('payments')
+            .select('registration_id, payment_status')
+            .in('registration_id', regIds);
+          for (const p of payRows || []) {
+            paymentsByReg.set(p.registration_id, p.payment_status);
+          }
+        }
         const normalizedRegs = (parentRegs || []).map((row) => ({
           registration_status: row.registration_status as RegistrationStatus,
-          payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
+          payment: paymentsByReg.has(row.id)
+            ? { payment_status: paymentsByReg.get(row.id) }
+            : null,
         }));
         const access = evaluateParentLoginAccess(normalizedRegs, profile.is_active);
         if (!access.allowed) {
@@ -477,11 +526,62 @@ export const psbService = {
     );
   },
 
+  async uploadStudentDocument(
+    file: File,
+    token?: string | null
+  ): Promise<{ filePath: string; fileName: string; fileMime: string; fileSize: number }> {
+    if (supabase) {
+      const { data: userRes } = await supabase.auth.getUser();
+      const userId = userRes.user?.id || 'pending';
+      const ext = file.name.slice(file.name.lastIndexOf('.')).toLowerCase();
+      const objectPath = `${userId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+
+      const primary = await supabase.storage
+        .from('student-documents')
+        .upload(objectPath, file, { upsert: false, contentType: file.type });
+
+      if (!primary.error) {
+        return {
+          filePath: `student-documents::${objectPath}`,
+          fileName: file.name,
+          fileMime: file.type,
+          fileSize: file.size,
+        };
+      }
+
+      // Fallback ke payment-proofs apabila bucket student-documents belum dibuat pada proyek Supabase lama
+      const fallbackPath = `${userId}/docs/${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+      const fallback = await supabase.storage
+        .from('payment-proofs')
+        .upload(fallbackPath, file, { upsert: false, contentType: file.type });
+
+      if (fallback.error) {
+        throw new Error(`Gagal mengunggah dokumen: ${fallback.error.message || primary.error.message}`);
+      }
+
+      return {
+        filePath: `payment-proofs::${fallbackPath}`,
+        fileName: file.name,
+        fileMime: file.type,
+        fileSize: file.size,
+      };
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    return apiRequest(
+      '/api/uploads/student-document',
+      { method: 'POST', body: formData },
+      token
+    );
+  },
+
   async getProofPreviewUrl(filePath: string, token: string): Promise<string> {
     if (supabase) {
+      const { bucket, objectPath } = parseStorageLocation(filePath);
       const { data, error } = await supabase.storage
-        .from('payment-proofs')
-        .createSignedUrl(filePath, 300);
+        .from(bucket)
+        .createSignedUrl(objectPath, 300);
       if (error || !data?.signedUrl) {
         throw new Error('Gagal membuat tautan pratinjau file.');
       }
@@ -492,7 +592,7 @@ export const psbService = {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {
-      throw new Error('Gagal memuat pratinjau bukti pembayaran.');
+      throw new Error('Gagal memuat pratinjau dokumen.');
     }
     const blob = await res.blob();
     return URL.createObjectURL(blob);
@@ -516,20 +616,44 @@ export const psbService = {
           },
         });
         if (signUpErr || !signUpData.user) {
-          const msg = signUpErr?.message || '';
-          if (msg.toLowerCase().includes('already registered')) {
+          const msg = (signUpErr?.message || '').toLowerCase();
+          if (msg.includes('already registered')) {
+            // Pulihkan pendaftaran yang terputus sebelumnya bila belum ada satupun data pendaftaran
+            const { data: recoverySignIn, error: recErr } = await supabase.auth.signInWithPassword({
+              email: payload.email.trim(),
+              password: payload.password || '',
+            });
+            if (!recErr && recoverySignIn.user && recoverySignIn.session) {
+              const { data: existingRegs } = await supabase
+                .from('registrations')
+                .select('id')
+                .eq('parent_user_id', recoverySignIn.user.id)
+                .limit(1);
+              if (!existingRegs || existingRegs.length === 0) {
+                userId = recoverySignIn.user.id;
+                activeSessionToken = recoverySignIn.session.access_token;
+              } else {
+                await supabase.auth.signOut();
+                throw new Error(
+                  'Email ini sudah terdaftar dan memiliki data pendaftaran. Silakan masuk melalui Login Orang Tua.'
+                );
+              }
+            } else {
+              throw new Error(
+                'Email ini sudah terdaftar di Supabase. Silakan masuk (Login Orang Tua) terlebih dahulu lalu lanjutkan pendaftaran.'
+              );
+            }
+          } else {
+            throw new Error(formatSupabaseReadableError(signUpErr, 'Gagal membuat akun orang tua di Supabase.'));
+          }
+        } else {
+          userId = signUpData.user.id;
+          activeSessionToken = signUpData.session?.access_token || '';
+          if (!activeSessionToken) {
             throw new Error(
-              'Email ini sudah terdaftar di Supabase. Silakan masuk (Login Orang Tua) terlebih dahulu lalu lanjutkan pendaftaran.'
+              'Akun berhasil dibuat, namun Supabase Auth masih mewajibkan konfirmasi email. Nonaktifkan opsi "Confirm email" di Supabase Dashboard → Authentication → Providers → Email agar pendaftaran tersimpan langsung.'
             );
           }
-          throw new Error(formatSupabaseReadableError(signUpErr, 'Gagal membuat akun orang tua di Supabase.'));
-        }
-        userId = signUpData.user.id;
-        activeSessionToken = signUpData.session?.access_token || '';
-        if (!activeSessionToken) {
-          throw new Error(
-            'Akun berhasil dibuat, namun Supabase Auth masih mewajibkan konfirmasi email. Nonaktifkan opsi "Confirm email" di Supabase Dashboard → Authentication → Providers → Email agar pendaftaran tersimpan langsung.'
-          );
         }
       } else {
         const { data: uData } = await supabase.auth.getUser();
@@ -636,10 +760,50 @@ export const psbService = {
         .eq('parent_user_id', userId)
         .order('created_at', { ascending: false });
       if (error) throw new Error(error.message);
-      return (data || []).map((row) => ({
+
+      const baseRows = (data || []).map((row) => ({
         ...row,
         payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
       })) as RegistrationRecord[];
+
+      const regIds = baseRows.map((r) => r.id);
+      if (regIds.length === 0) return baseRows;
+
+      const [dossierRes, docRes] = await Promise.all([
+        supabase.from('student_dossiers').select('*').in('registration_id', regIds),
+        supabase.from('student_documents').select('*').in('registration_id', regIds).order('uploaded_at', { ascending: false }),
+      ]);
+
+      const dossierMap = new Map<string, { student_extended?: StudentExtendedProfile; health_profile?: StudentHealthProfile; post_verification_completed?: boolean }>();
+      if (!dossierRes.error || !isMissingRelationError(dossierRes.error)) {
+        for (const d of (dossierRes.data || []) as Array<Record<string, unknown>>) {
+          dossierMap.set(String(d.registration_id), {
+            student_extended: (d.student_extended as StudentExtendedProfile) || null,
+            health_profile: (d.health_profile as StudentHealthProfile) || null,
+            post_verification_completed: Boolean(d.post_verification_completed),
+          });
+        }
+      }
+
+      const docsMap = new Map<string, StudentDocumentItem[]>();
+      if (!docRes.error || !isMissingRelationError(docRes.error)) {
+        for (const doc of (docRes.data || []) as StudentDocumentItem[]) {
+          const list = docsMap.get(doc.registration_id) || [];
+          list.push(doc);
+          docsMap.set(doc.registration_id, list);
+        }
+      }
+
+      return baseRows.map((r) => {
+        const dossier = dossierMap.get(r.id);
+        return {
+          ...r,
+          student_extended: dossier?.student_extended || null,
+          health_profile: dossier?.health_profile || null,
+          post_verification_completed: Boolean(dossier?.post_verification_completed),
+          documents: docsMap.get(r.id) || [],
+        };
+      });
     }
 
     const res = await apiRequest<{ registrations: RegistrationRecord[] }>(
@@ -741,9 +905,190 @@ export const psbService = {
     return res.registration;
   },
 
+  async savePostVerificationDossier(
+    token: string,
+    registrationId: string,
+    payload: {
+      student_extended: StudentExtendedProfile;
+      parent_extended: ParentExtendedProfile;
+      health_profile: StudentHealthProfile;
+      parent_basic?: {
+        father_name: string;
+        mother_name: string;
+        father_phone: string;
+        mother_phone: string;
+        address: string;
+      };
+    }
+  ): Promise<{ registration: RegistrationRecord; parentProfile: ParentProfile | null }> {
+    if (supabase) {
+      const { data: userRes } = await supabase.auth.getUser();
+      const userId = userRes.user?.id;
+      if (!userId) throw new Error('Sesi orang tua tidak ditemukan.');
+
+      let updatedParentProfile: ParentProfile | null = null;
+      const parentUpdate: Record<string, unknown> = {
+        user_id: userId,
+        extended_profile: payload.parent_extended,
+      };
+      if (payload.parent_basic) {
+        parentUpdate.father_name = payload.parent_basic.father_name;
+        parentUpdate.mother_name = payload.parent_basic.mother_name;
+        parentUpdate.father_phone = payload.parent_basic.father_phone;
+        parentUpdate.mother_phone = payload.parent_basic.mother_phone;
+        parentUpdate.address = payload.parent_basic.address;
+      }
+
+      const { data: ppData, error: ppErr } = await supabase
+        .from('parent_profiles')
+        .upsert(parentUpdate, { onConflict: 'user_id' })
+        .select('*')
+        .maybeSingle();
+      if (ppErr) throw new Error(formatSupabaseReadableError(ppErr, 'Gagal menyimpan data lengkap orang tua.'));
+      updatedParentProfile = (ppData as ParentProfile) || null;
+
+      const existingRegs = await this.getParentRegistrations(token);
+      const targetReg = existingRegs.find((r) => r.id === registrationId);
+      const simulatedReg: RegistrationRecord | null = targetReg
+        ? {
+            ...targetReg,
+            student_extended: payload.student_extended,
+            health_profile: payload.health_profile,
+          }
+        : null;
+      const completed = simulatedReg
+        ? computeDossierCompletion(simulatedReg, updatedParentProfile).percentage === 100
+        : false;
+
+      const { error: dErr } = await supabase
+        .from('student_dossiers')
+        .upsert(
+          {
+            registration_id: registrationId,
+            student_extended: payload.student_extended,
+            health_profile: payload.health_profile,
+            post_verification_completed: completed,
+          },
+          { onConflict: 'registration_id' }
+        );
+      if (dErr) {
+        if (isMissingRelationError(dErr)) {
+          throw new Error(
+            'Tabel kelengkapan siswa (student_dossiers) belum dibuat di Supabase. Jalankan "Migrasi 002: Kelengkapan Data Siswa" di menu Database Supabase -> SQL Editor.'
+          );
+        }
+        throw new Error(formatSupabaseReadableError(dErr, 'Gagal menyimpan profil lengkap & kesehatan siswa.'));
+      }
+
+      const refreshed = await this.getParentRegistrations(token);
+      const updatedReg = refreshed.find((r) => r.id === registrationId);
+      if (!updatedReg) throw new Error('Data pendaftaran tidak ditemukan setelah penyimpanan.');
+
+      return { registration: updatedReg, parentProfile: updatedParentProfile };
+    }
+
+    return apiRequest<{ registration: RegistrationRecord; parentProfile: ParentProfile | null }>(
+      `/api/parent/registrations/${registrationId}/dossier`,
+      { method: 'PUT', body: JSON.stringify(payload) },
+      token
+    );
+  },
+
+  async saveStudentDocument(
+    token: string,
+    registrationId: string,
+    doc: {
+      doc_type: StudentDocumentType;
+      doc_label: string;
+      file_path: string;
+      file_name: string;
+      file_mime: string;
+      file_size: number;
+    }
+  ): Promise<{ registration: RegistrationRecord }> {
+    if (supabase) {
+      if (doc.doc_type !== 'dokumen_pendukung') {
+        const { data: existingDocs } = await supabase
+          .from('student_documents')
+          .select('id, file_path')
+          .eq('registration_id', registrationId)
+          .eq('doc_type', doc.doc_type);
+
+        if (existingDocs && existingDocs.length > 0) {
+          for (const old of existingDocs) {
+            const { bucket, objectPath } = parseStorageLocation(old.file_path);
+            await supabase.storage.from(bucket).remove([objectPath]).catch(() => undefined);
+          }
+          await supabase
+            .from('student_documents')
+            .delete()
+            .eq('registration_id', registrationId)
+            .eq('doc_type', doc.doc_type);
+        }
+      }
+
+      const { error: insErr } = await supabase.from('student_documents').insert({
+        registration_id: registrationId,
+        ...doc,
+      });
+      if (insErr) {
+        if (isMissingRelationError(insErr)) {
+          throw new Error(
+            'Tabel student_documents belum dibuat di Supabase. Jalankan "Migrasi 002" di SQL Editor Supabase.'
+          );
+        }
+        throw new Error(formatSupabaseReadableError(insErr, 'Gagal menyimpan metadata dokumen.'));
+      }
+
+      const refreshed = await this.getParentRegistrations(token);
+      const updatedReg = refreshed.find((r) => r.id === registrationId);
+      if (!updatedReg) throw new Error('Data pendaftaran tidak ditemukan.');
+      return { registration: updatedReg };
+    }
+
+    return apiRequest<{ registration: RegistrationRecord }>(
+      `/api/parent/registrations/${registrationId}/documents`,
+      { method: 'POST', body: JSON.stringify(doc) },
+      token
+    );
+  },
+
+  async deleteStudentDocument(
+    token: string,
+    registrationId: string,
+    docId: string
+  ): Promise<{ registration: RegistrationRecord }> {
+    if (supabase) {
+      const { data: docRow } = await supabase
+        .from('student_documents')
+        .select('file_path')
+        .eq('id', docId)
+        .maybeSingle();
+
+      const { error: delErr } = await supabase.from('student_documents').delete().eq('id', docId);
+      if (delErr) throw new Error(formatSupabaseReadableError(delErr, 'Gagal menghapus dokumen.'));
+
+      if (docRow?.file_path) {
+        const { bucket, objectPath } = parseStorageLocation(docRow.file_path);
+        await supabase.storage.from(bucket).remove([objectPath]).catch(() => undefined);
+      }
+
+      const refreshed = await this.getParentRegistrations(token);
+      const updatedReg = refreshed.find((r) => r.id === registrationId);
+      if (!updatedReg) throw new Error('Data pendaftaran tidak ditemukan.');
+      return { registration: updatedReg };
+    }
+
+    return apiRequest<{ registration: RegistrationRecord }>(
+      `/api/parent/documents/${docId}`,
+      { method: 'DELETE' },
+      token
+    );
+  },
+
   async getAdminDashboard(token: string): Promise<AdminDashboardPayload> {
     if (supabase) {
-      const [overview, { data: regs, error: rErr }, { data: anns }, { data: fees }, { data: quotas }, { data: profiles }] =
+      const [overview, { data: regs, error: rErr }, { data: anns }, { data: fees }, { data: quotas }, { data: profiles }, dossierRes, docRes] =
         await Promise.all([
           this.getPublicOverview(),
           supabase
@@ -754,13 +1099,61 @@ export const psbService = {
           supabase.from('registration_fees').select('*'),
           supabase.from('school_quotas').select('*'),
           supabase.from('profiles').select('*').order('created_at', { ascending: false }),
+          supabase.from('student_dossiers').select('*'),
+          supabase.from('student_documents').select('*').order('uploaded_at', { ascending: false }),
         ]);
       if (rErr) throw new Error(formatSupabaseReadableError(rErr, 'Gagal memuat data pendaftar dari Supabase.'));
 
-      const normalizedRegs = (regs || []).map((row) => ({
-        ...row,
-        payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
-      })) as RegistrationRecord[];
+      const dossierMap = new Map<string, { student_extended?: StudentExtendedProfile; health_profile?: StudentHealthProfile; post_verification_completed?: boolean }>();
+      if (!dossierRes.error || !isMissingRelationError(dossierRes.error)) {
+        for (const d of (dossierRes.data || []) as Array<Record<string, unknown>>) {
+          dossierMap.set(String(d.registration_id), {
+            student_extended: (d.student_extended as StudentExtendedProfile) || null,
+            health_profile: (d.health_profile as StudentHealthProfile) || null,
+            post_verification_completed: Boolean(d.post_verification_completed),
+          });
+        }
+      }
+
+      const docsMap = new Map<string, StudentDocumentItem[]>();
+      if (!docRes.error || !isMissingRelationError(docRes.error)) {
+        for (const doc of (docRes.data || []) as StudentDocumentItem[]) {
+          const list = docsMap.get(doc.registration_id) || [];
+          list.push(doc);
+          docsMap.set(doc.registration_id, list);
+        }
+      }
+
+      const normalizedRegs = (regs || []).map((row) => {
+        const payment = Array.isArray(row.payment) ? row.payment[0] : row.payment;
+        const dossier = dossierMap.get(row.id);
+        return {
+          ...row,
+          payment,
+          student_extended: dossier?.student_extended || null,
+          health_profile: dossier?.health_profile || null,
+          post_verification_completed: Boolean(dossier?.post_verification_completed),
+          documents: docsMap.get(row.id) || [],
+        };
+      }) as RegistrationRecord[];
+
+      const enrichedUsers = ((profiles || []) as UserProfile[]).map((u) => {
+        const userRegs = normalizedRegs.filter((r) => r.parent_user_id === u.id);
+        const firstPp = userRegs.find((r) => r.parent_profile)?.parent_profile;
+        const verifiedCount = userRegs.filter(
+          (r) =>
+            r.registration_status === 'verified' ||
+            r.registration_status === 'accepted' ||
+            r.payment?.payment_status === 'verified'
+        ).length;
+        return {
+          ...u,
+          father_name: firstPp?.father_name ?? '',
+          mother_name: firstPp?.mother_name ?? '',
+          registrations_count: userRegs.length,
+          verified_registrations_count: verifiedCount,
+        };
+      });
 
       const activeYear = overview.settings.academic_year;
       const defaultQuotas: SchoolQuota[] = (['Pra Dasar', 'SD', 'SMP', 'SMA'] as const).map((unit) => ({
@@ -787,7 +1180,7 @@ export const psbService = {
         allAnnouncements: (anns || []) as Announcement[],
         allFees: ((fees && fees.length > 0 ? fees : defaultFees) as RegistrationFeeConfig[]),
         allQuotas: ((quotas && quotas.length > 0 ? quotas : defaultQuotas) as SchoolQuota[]),
-        users: (profiles || []) as UserProfile[],
+        users: enrichedUsers,
       };
     }
 
@@ -867,7 +1260,8 @@ export const psbService = {
     token: string,
     registrationId: string,
     registration_status: RegistrationStatus,
-    allow_parent_edit: boolean
+    allow_parent_edit: boolean,
+    options?: { verify_payment?: boolean }
   ): Promise<RegistrationRecord> {
     if (supabase) {
       const { data, error } = await supabase
@@ -880,16 +1274,117 @@ export const psbService = {
       if (!data) throw new Error('Data pendaftaran tidak ditemukan atau hak akses admin diperlukan.');
       if ((registration_status === 'verified' || registration_status === 'accepted') && data.parent_user_id) {
         await supabase.from('profiles').update({ is_active: true }).eq('id', data.parent_user_id);
+        if (options?.verify_payment) {
+          const { data: userRes } = await supabase.auth.getUser();
+          const { data: payRow } = await supabase
+            .from('payments')
+            .select('id, payment_status')
+            .eq('registration_id', registrationId)
+            .maybeSingle();
+          if (payRow && payRow.payment_status !== 'verified') {
+            await supabase
+              .from('payments')
+              .update({
+                payment_status: 'verified',
+                verified_by: userRes.user?.id || null,
+                verified_at: new Date().toISOString(),
+                admin_notes: 'Diverifikasi oleh administrator melalui Data Pendaftar.',
+              })
+              .eq('id', payRow.id);
+            await supabase.from('payment_status_history').insert({
+              payment_id: payRow.id,
+              previous_status: payRow.payment_status,
+              new_status: 'verified',
+              notes: 'Diverifikasi oleh administrator melalui Data Pendaftar.',
+              changed_by: userRes.user?.id || null,
+              changed_by_name: 'Administrator',
+            });
+          }
+        }
       }
       return data as RegistrationRecord;
     }
 
     const res = await apiRequest<{ registration: RegistrationRecord }>(
       `/api/admin/registrations/${registrationId}/status`,
-      { method: 'PUT', body: JSON.stringify({ registration_status, allow_parent_edit }) },
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          registration_status,
+          allow_parent_edit,
+          verify_payment: Boolean(options?.verify_payment),
+        }),
+      },
       token
     );
     return res.registration;
+  },
+
+  async verifyParentAccountAdmin(
+    token: string,
+    userId: string
+  ): Promise<{ user: UserProfile; updatedCount: number }> {
+    if (supabase) {
+      const { data: userRes } = await supabase.auth.getUser();
+      const { data: updatedUser, error: uErr } = await supabase
+        .from('profiles')
+        .update({ is_active: true })
+        .eq('id', userId)
+        .select('*')
+        .maybeSingle();
+      if (uErr) throw new Error(formatSupabaseReadableError(uErr, 'Gagal mengaktifkan akun pengguna.'));
+      if (!updatedUser) throw new Error('Profil pengguna tidak ditemukan.');
+
+      const { data: regs } = await supabase
+        .from('registrations')
+        .select('id, registration_status')
+        .eq('parent_user_id', userId);
+
+      let updatedCount = 0;
+      for (const r of regs || []) {
+        if (r.registration_status !== 'rejected') {
+          if (r.registration_status !== 'verified' && r.registration_status !== 'accepted') {
+            await supabase
+              .from('registrations')
+              .update({ registration_status: 'verified', allow_parent_edit: false })
+              .eq('id', r.id);
+            updatedCount += 1;
+          }
+          const { data: pay } = await supabase
+            .from('payments')
+            .select('id, payment_status')
+            .eq('registration_id', r.id)
+            .maybeSingle();
+          if (pay && pay.payment_status !== 'verified') {
+            await supabase
+              .from('payments')
+              .update({
+                payment_status: 'verified',
+                verified_by: userRes.user?.id || null,
+                verified_at: new Date().toISOString(),
+                admin_notes: 'Akun & pendaftaran diverifikasi oleh administrator.',
+              })
+              .eq('id', pay.id);
+            await supabase.from('payment_status_history').insert({
+              payment_id: pay.id,
+              previous_status: pay.payment_status,
+              new_status: 'verified',
+              notes: 'Akun & pendaftaran diverifikasi oleh administrator.',
+              changed_by: userRes.user?.id || null,
+              changed_by_name: 'Administrator',
+            });
+          }
+        }
+      }
+
+      return { user: updatedUser as UserProfile, updatedCount };
+    }
+
+    return apiRequest<{ user: UserProfile; updatedCount: number }>(
+      `/api/admin/users/${userId}/verify-account`,
+      { method: 'POST' },
+      token
+    );
   },
 
   async saveSchoolSettings(

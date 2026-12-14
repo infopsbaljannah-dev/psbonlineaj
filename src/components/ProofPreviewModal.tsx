@@ -8,6 +8,7 @@ interface ProofPreviewModalProps {
   fileName: string | null;
   fileMime: string | null;
   token: string | null;
+  title?: string;
   onClose: () => void;
 }
 
@@ -17,6 +18,7 @@ export function ProofPreviewModal({
   fileName,
   fileMime,
   token,
+  title,
   onClose,
 }: ProofPreviewModalProps) {
   const [url, setUrl] = useState<string | null>(null);
@@ -60,21 +62,27 @@ export function ProofPreviewModal({
 
   const isPdf =
     fileMime?.toLowerCase().includes('pdf') || fileName?.toLowerCase().endsWith('.pdf');
+  const displayTitle = title || fileName || 'Pratinjau Dokumen';
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Pratinjau Bukti Pembayaran"
+      aria-label={displayTitle}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
     >
       <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white shadow-2xl dark:border-stone-800 dark:bg-[#131F18]">
         <div className="flex items-center justify-between border-b border-stone-200 px-6 py-4 dark:border-stone-800">
           <div className="flex items-center gap-2.5 min-w-0">
             <FileText className="h-5 w-5 shrink-0 text-emerald-700 dark:text-emerald-400" />
-            <h3 className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
-              {fileName || 'Bukti Pembayaran'}
-            </h3>
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-semibold text-stone-900 dark:text-stone-100">
+                {displayTitle}
+              </h3>
+              {title && fileName && title !== fileName && (
+                <p className="truncate text-[11px] text-stone-500">{fileName}</p>
+              )}
+            </div>
           </div>
           <button
             type="button"

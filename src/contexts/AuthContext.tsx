@@ -51,11 +51,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             if (typedProfile.role === 'parent') {
               const { data: parentRegs } = await supabase!
                 .from('registrations')
-                .select('id, registration_status, payment:payments(payment_status)')
+                .select('id, registration_status')
                 .eq('parent_user_id', session.user.id);
+              const regIds = (parentRegs || []).map((r) => String(r.id));
+              const payMap = new Map<string, { payment_status: string }>();
+              if (regIds.length > 0) {
+                const { data: payRows } = await supabase!
+                  .from('payments')
+                  .select('registration_id, payment_status')
+                  .in('registration_id', regIds);
+                for (const p of payRows || []) {
+                  payMap.set(String(p.registration_id), {
+                    payment_status: String(p.payment_status),
+                  });
+                }
+              }
               const normalizedRegs = (parentRegs || []).map((row) => ({
                 registration_status: row.registration_status as RegistrationStatus,
-                payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
+                payment: payMap.get(String(row.id)) || null,
               }));
               const access = evaluateParentLoginAccess(normalizedRegs, Boolean(typedProfile.is_active));
               if (!access.allowed) {

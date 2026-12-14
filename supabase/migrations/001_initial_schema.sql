@@ -30,6 +30,7 @@ create table if not exists public.parent_profiles (
   father_phone text not null,
   mother_phone text not null,
   address text not null default '',
+  extended_profile jsonb not null default '{}'::jsonb,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -163,6 +164,35 @@ create table if not exists public.payment_status_history (
   created_at timestamptz not null default now()
 );
 
+-- 10. STUDENT DOSSIERS (Data lengkap siswa & kesehatan pasca-verifikasi)
+create table if not exists public.student_dossiers (
+  id uuid primary key default gen_random_uuid(),
+  registration_id uuid not null unique references public.registrations(id) on delete cascade,
+  student_extended jsonb not null default '{}'::jsonb,
+  health_profile jsonb not null default '{}'::jsonb,
+  post_verification_completed boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- 11. STUDENT DOCUMENTS (Pas foto, KK, KTP Ayah/Ibu, Akta, Surat Sehat, Dokumen Pendukung)
+create table if not exists public.student_documents (
+  id uuid primary key default gen_random_uuid(),
+  registration_id uuid not null references public.registrations(id) on delete cascade,
+  doc_type text not null check (doc_type in (
+    'pas_foto_siswa', 'kartu_keluarga', 'ktp_ayah', 'ktp_ibu',
+    'akta_kelahiran', 'surat_kesehatan', 'dokumen_pendukung'
+  )),
+  doc_label text not null,
+  file_path text not null,
+  file_name text not null,
+  file_mime text not null default 'application/octet-stream',
+  file_size integer not null default 0,
+  uploaded_at timestamptz not null default now()
+);
+
+create index if not exists idx_student_documents_reg on public.student_documents (registration_id);
+
 -- Helper: Trigger updated_at
 create or replace function public.set_updated_at()
 returns trigger language plpgsql as $$
@@ -186,6 +216,10 @@ for each row execute function public.set_updated_at();
 
 drop trigger if exists trg_payments_updated on public.payments;
 create trigger trg_payments_updated before update on public.payments
+for each row execute function public.set_updated_at();
+
+drop trigger if exists trg_student_dossiers_updated on public.student_dossiers;
+create trigger trg_student_dossiers_updated before update on public.student_dossiers
 for each row execute function public.set_updated_at();
 
 -- Helper: Check if current user is active admin
@@ -240,7 +274,6 @@ set search_path = public
 as $$
   select email from public.profiles
   where (lower(email) = lower(trim(identifier)) or lower(username) = lower(trim(identifier)))
-    and is_active = true
   limit 1;
 $$;
 
@@ -461,6 +494,8 @@ alter table public.school_settings enable row level security;
 alter table public.school_quotas enable row level security;
 alter table public.registration_fees enable row level security;
 alter table public.announcements enable row level security;
+alter table public.student_dossiers enable row level security;
+alter table public.student_documents enable row level security;
 
 -- PROFILES POLICIES
 drop policy if exists "Users can view own profile" on public.profiles;
@@ -574,6 +609,67 @@ drop policy if exists "Admin write announcements" on public.announcements;
 create policy "Admin write announcements" on public.announcements
   for all using (public.is_admin()) with check (public.is_admin());
 
+-- STUDENT DOSSIERS & DOCUMENTS POLICIES (Owner yang sudah terverifikasi atau Admin)
+drop policy if exists "Read student dossiers for owner or admin" on public.student_dossiers;
+create policy "Read student dossiers for owner or admin" on public.student_dossiers
+  for select using (
+    exists (
+      select 1 from public.registrations r
+      where r.id = student_dossiers.registration_id and r.parent_user_id = auth.uid()
+    ) or public.is_admin()
+  );
+
+drop policy if exists "Write student dossiers for verified owner or admin" on public.student_dossiers;
+create policy "Write student dossiers for verified owner or admin" on public.student_dossiers
+  for all using (
+    exists (
+      select 1 from public.registrations r
+      left join public.payments p on p.registration_id = r.id
+      where r.id = student_dossiers.registration_id
+        and r.parent_user_id = auth.uid()
+        and (r.registration_status in ('verified', 'accepted') or p.payment_status = 'verified')
+    ) or public.is_admin()
+  )
+  with check (
+    exists (
+      select 1 from public.registrations r
+      left join public.payments p on p.registration_id = r.id
+      where r.id = student_dossiers.registration_id
+        and r.parent_user_id = auth.uid()
+        and (r.registration_status in ('verified', 'accepted') or p.payment_status = 'verified')
+    ) or public.is_admin()
+  );
+
+drop policy if exists "Read student documents for owner or admin" on public.student_documents;
+create policy "Read student documents for owner or admin" on public.student_documents
+  for select using (
+    exists (
+      select 1 from public.registrations r
+      where r.id = student_documents.registration_id and r.parent_user_id = auth.uid()
+    ) or public.is_admin()
+  );
+
+drop policy if exists "Write student documents for verified owner or admin" on public.student_documents;
+create policy "Write student documents for verified owner or admin" on public.student_documents
+  for all using (
+    exists (
+      select 1 from public.registrations r
+      left join public.payments p on p.registration_id = r.id
+      where r.id = student_documents.registration_id
+        and r.parent_user_id = auth.uid()
+        and (r.registration_status in ('verified', 'accepted') or p.payment_status = 'verified')
+    ) or public.is_admin()
+  )
+  with check (
+    exists (
+      select 1 from public.registrations r
+      left join public.payments p on p.registration_id = r.id
+      where r.id = student_documents.registration_id
+        and r.parent_user_id = auth.uid()
+        and (r.registration_status in ('verified', 'accepted') or p.payment_status = 'verified')
+    ) or public.is_admin()
+  );
+
 -- ============================================================================
 -- EXPLICIT GRANTS (Mencegah error "permission denied for table school_settings")
 -- ============================================================================
@@ -596,7 +692,9 @@ grant select, insert, update, delete on
   public.school_settings,
   public.school_quotas,
   public.registration_fees,
-  public.announcements
+  public.announcements,
+  public.student_dossiers,
+  public.student_documents
 to authenticated;
 grant usage, select on sequence public.registration_number_seq, public.payment_number_seq to authenticated;
 grant execute on function public.create_registration_with_payment(jsonb) to authenticated;
@@ -649,3 +747,38 @@ drop policy if exists "Admins manage all payment proofs" on storage.objects;
 create policy "Admins manage all payment proofs"
 on storage.objects for delete to authenticated
 using (bucket_id = 'payment-proofs' and public.is_admin());
+
+-- SUPABASE STORAGE BUCKET (PRIVATE: student-documents)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'student-documents',
+  'student-documents',
+  false,
+  5242880,
+  array['image/jpeg', 'image/jpg', 'image/png', 'application/pdf']
+)
+on conflict (id) do nothing;
+
+drop policy if exists "Parents upload own student documents" on storage.objects;
+create policy "Parents upload own student documents"
+on storage.objects for insert to authenticated
+with check (
+  bucket_id = 'student-documents'
+  and (storage.foldername(name))[1] = auth.uid()::text
+);
+
+drop policy if exists "Parents view own student documents or admin" on storage.objects;
+create policy "Parents view own student documents or admin"
+on storage.objects for select to authenticated
+using (
+  bucket_id = 'student-documents'
+  and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin())
+);
+
+drop policy if exists "Parents delete own student documents or admin" on storage.objects;
+create policy "Parents delete own student documents or admin"
+on storage.objects for delete to authenticated
+using (
+  bucket_id = 'student-documents'
+  and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin())
+);

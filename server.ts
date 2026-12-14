@@ -22,11 +22,16 @@ import type {
   AcademicYearSummary,
   EducationUnit,
   Gender,
+  ParentExtendedProfile,
   PaymentStatus,
   ProcedureContact,
   RegistrationPath,
   RegistrationRecord,
   RegistrationStatus,
+  StudentDocumentItem,
+  StudentDocumentType,
+  StudentExtendedProfile,
+  StudentHealthProfile,
   SupabaseTestStatus,
   UserRole,
 } from './src/types/psb';
@@ -34,11 +39,14 @@ import {
   ALLOWED_UPLOAD_EXTENSIONS,
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  computeDossierCompletion,
   evaluateParentLoginAccess,
   exportRegistrationsToCSV,
+  isRegistrationVerified,
   MAX_UPLOAD_SIZE_BYTES,
   validateEmail,
   validateIndonesianPhone,
+  validateNik,
   validatePassword,
   validateUsername,
 } from './src/utils/psbLogic';
@@ -183,6 +191,18 @@ async function startServer(): Promise<void> {
   app.get('/api/public/overview', (_req, res) => {
     const db = loadDatabase();
     res.json(computePublicOverview(db));
+  });
+
+  // PUBLIC SUPABASE RUNTIME CONFIG (Publishable anon key only — keeps browsers in sync)
+  app.get('/api/public/supabase-runtime', (_req, res) => {
+    const db = loadDatabase();
+    const cfg = db.supabase_config || getDefaultSupabaseConfig();
+    const enabled = Boolean(cfg.runtime_enabled && cfg.supabase_url && cfg.supabase_anon_key);
+    res.json({
+      enabled,
+      url: enabled ? cfg.supabase_url : '',
+      anonKey: enabled ? cfg.supabase_anon_key : '',
+    });
   });
 
   // CHECK USERNAME / EMAIL AVAILABILITY (for Step 1 validation)
@@ -441,13 +461,55 @@ async function startServer(): Promise<void> {
     }
   );
 
-  // AUTHENTICATED FILE PREVIEW (Owner or Admin only)
+  // UPLOAD STUDENT / PARENT / HEALTH DOCUMENT FILE (Authenticated parent or admin)
+  app.post(
+    '/api/uploads/student-document',
+    requireAuth,
+    upload.single('file'),
+    (req: AuthenticatedRequest, res: Response) => {
+      const file = req.file;
+      if (!file) {
+        res.status(400).json({ error: 'File dokumen tidak ditemukan.' });
+        return;
+      }
+
+      const ext = path.extname(file.originalname).toLowerCase();
+      if (!ALLOWED_UPLOAD_EXTENSIONS.has(ext)) {
+        res.status(400).json({ error: 'Format file harus JPG, JPEG, PNG, atau PDF.' });
+        return;
+      }
+
+      if (!validateMagicBytes(file.buffer, ext)) {
+        res.status(400).json({
+          error: 'Isi file tidak sesuai dengan format JPG, PNG, atau PDF yang diizinkan.',
+        });
+        return;
+      }
+
+      const safeFileName = `doc-${crypto.randomUUID()}${ext}`;
+      const targetPath = path.resolve(UPLOADS_DIR, safeFileName);
+      if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Path file tidak valid.' });
+        return;
+      }
+
+      fs.writeFileSync(targetPath, file.buffer);
+      res.status(201).json({
+        filePath: safeFileName,
+        fileName: path.basename(file.originalname),
+        fileMime: file.mimetype,
+        fileSize: file.size,
+      });
+    }
+  );
+
+  // AUTHENTICATED FILE PREVIEW (Owner or Admin only — payment proofs & student documents)
   app.get('/api/files/:fileName', requireAuth, (req: AuthenticatedRequest, res) => {
     const rawName = String(req.params.fileName || '');
     const safeName = path.basename(rawName);
     const resolved = path.resolve(UPLOADS_DIR, safeName);
     if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
-      res.status(404).json({ error: 'File bukti pembayaran tidak ditemukan.' });
+      res.status(404).json({ error: 'File dokumen tidak ditemukan.' });
       return;
     }
 
@@ -455,9 +517,9 @@ async function startServer(): Promise<void> {
     const user = req.authUser!;
     if (user.role !== 'admin') {
       const payment = db.payments.find((p) => p.proof_file_path === safeName);
-      const reg = payment
-        ? db.registrations.find((r) => r.id === payment.registration_id)
-        : null;
+      const studentDoc = (db.student_documents || []).find((d) => d.file_path === safeName);
+      const regId = payment?.registration_id || studentDoc?.registration_id;
+      const reg = regId ? db.registrations.find((r) => r.id === regId) : null;
       if (!reg || reg.parent_user_id !== user.id) {
         res.status(403).json({ error: 'Anda tidak memiliki akses ke dokumen ini.' });
         return;
@@ -927,6 +989,271 @@ async function startServer(): Promise<void> {
     res.json({ registration: enrichRegistration(db, reg) });
   });
 
+  // PARENT: SAVE POST-VERIFICATION DOSSIER (Student extended, Parent extended, Health profile)
+  app.put('/api/parent/registrations/:id/dossier', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const reg = db.registrations.find((r) => r.id === req.params.id);
+    if (!reg) {
+      res.status(404).json({ error: 'Data pendaftaran tidak ditemukan.' });
+      return;
+    }
+    if (reg.parent_user_id !== req.authUser!.id) {
+      res.status(403).json({ error: 'Anda tidak berhak mengubah data pendaftar lain.' });
+      return;
+    }
+    const enrichedCheck = enrichRegistration(db, reg);
+    if (!isRegistrationVerified(enrichedCheck)) {
+      res.status(403).json({
+        error: 'Lengkapi data lanjutan hanya tersedia setelah pendaftaran diverifikasi oleh administrator.',
+      });
+      return;
+    }
+
+    const studentExtInput = (req.body?.student_extended || {}) as StudentExtendedProfile;
+    const parentExtInput = (req.body?.parent_extended || {}) as ParentExtendedProfile;
+    const healthInput = (req.body?.health_profile || {}) as StudentHealthProfile;
+    const parentBasic = req.body?.parent_basic as
+      | {
+          father_name?: string;
+          mother_name?: string;
+          father_phone?: string;
+          mother_phone?: string;
+          address?: string;
+        }
+      | undefined;
+
+    if (studentExtInput.nik && studentExtInput.nik.trim()) {
+      const nikCheck = validateNik(studentExtInput.nik);
+      if (!nikCheck.valid) {
+        res.status(400).json({ error: `NIK Siswa: ${nikCheck.error}` });
+        return;
+      }
+      studentExtInput.nik = nikCheck.normalized;
+    }
+    if (studentExtInput.family_card_number && studentExtInput.family_card_number.trim()) {
+      const kkCheck = validateNik(studentExtInput.family_card_number);
+      if (!kkCheck.valid) {
+        res.status(400).json({ error: `Nomor KK: ${kkCheck.error}` });
+        return;
+      }
+      studentExtInput.family_card_number = kkCheck.normalized;
+    }
+    if (parentExtInput.father_nik && parentExtInput.father_nik.trim()) {
+      const fNikCheck = validateNik(parentExtInput.father_nik);
+      if (!fNikCheck.valid) {
+        res.status(400).json({ error: `NIK Ayah: ${fNikCheck.error}` });
+        return;
+      }
+      parentExtInput.father_nik = fNikCheck.normalized;
+    }
+    if (parentExtInput.mother_nik && parentExtInput.mother_nik.trim()) {
+      const mNikCheck = validateNik(parentExtInput.mother_nik);
+      if (!mNikCheck.valid) {
+        res.status(400).json({ error: `NIK Ibu/Bunda: ${mNikCheck.error}` });
+        return;
+      }
+      parentExtInput.mother_nik = mNikCheck.normalized;
+    }
+    if (parentExtInput.emergency_contact_phone && parentExtInput.emergency_contact_phone.trim()) {
+      const emPhone = validateIndonesianPhone(parentExtInput.emergency_contact_phone);
+      if (!emPhone.valid) {
+        res.status(400).json({ error: `Nomor Kontak Darurat: ${emPhone.error}` });
+        return;
+      }
+      parentExtInput.emergency_contact_phone = emPhone.normalized;
+    }
+
+    const now = new Date().toISOString();
+    reg.student_extended = {
+      ...(reg.student_extended || {}),
+      ...studentExtInput,
+      updated_at: now,
+    };
+    reg.health_profile = {
+      ...(reg.health_profile || {}),
+      ...healthInput,
+      updated_at: now,
+    };
+
+    let parentProfile = db.parent_profiles.find((p) => p.user_id === req.authUser!.id);
+    if (parentProfile) {
+      if (parentBasic) {
+        if (parentBasic.father_name?.trim()) parentProfile.father_name = parentBasic.father_name.trim();
+        if (parentBasic.mother_name?.trim()) parentProfile.mother_name = parentBasic.mother_name.trim();
+        if (parentBasic.father_phone?.trim()) {
+          const fp = validateIndonesianPhone(parentBasic.father_phone);
+          if (!fp.valid) {
+            res.status(400).json({ error: `Nomor Telepon Ayah: ${fp.error}` });
+            return;
+          }
+          parentProfile.father_phone = fp.normalized;
+        }
+        if (parentBasic.mother_phone?.trim()) {
+          const mp = validateIndonesianPhone(parentBasic.mother_phone);
+          if (!mp.valid) {
+            res.status(400).json({ error: `Nomor Telepon Ibu: ${mp.error}` });
+            return;
+          }
+          parentProfile.mother_phone = mp.normalized;
+        }
+        if (typeof parentBasic.address === 'string' && parentBasic.address.trim()) {
+          parentProfile.address = parentBasic.address.trim();
+        }
+      }
+      parentProfile.extended_profile = {
+        ...(parentProfile.extended_profile || {}),
+        ...parentExtInput,
+        updated_at: now,
+      };
+      parentProfile.updated_at = now;
+    }
+
+    const tempEnriched = enrichRegistration(db, reg);
+    const completion = computeDossierCompletion(tempEnriched, parentProfile || null);
+    reg.post_verification_completed = completion.percentage === 100;
+    reg.updated_at = now;
+
+    saveDatabase(db);
+    res.json({
+      registration: enrichRegistration(db, reg),
+      parentProfile: parentProfile || null,
+    });
+  });
+
+  // PARENT: SAVE UPLOADED STUDENT DOCUMENT METADATA
+  app.post('/api/parent/registrations/:id/documents', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const reg = db.registrations.find((r) => r.id === req.params.id);
+    if (!reg) {
+      res.status(404).json({ error: 'Data pendaftaran tidak ditemukan.' });
+      return;
+    }
+    if (reg.parent_user_id !== req.authUser!.id) {
+      res.status(403).json({ error: 'Anda tidak berhak mengunggah dokumen untuk pendaftar lain.' });
+      return;
+    }
+    const enrichedCheck = enrichRegistration(db, reg);
+    if (!isRegistrationVerified(enrichedCheck)) {
+      res.status(403).json({
+        error: 'Upload dokumen lanjutan tersedia setelah pendaftaran diverifikasi admin.',
+      });
+      return;
+    }
+
+    const allowedDocTypes: StudentDocumentType[] = [
+      'pas_foto_siswa',
+      'kartu_keluarga',
+      'ktp_ayah',
+      'ktp_ibu',
+      'akta_kelahiran',
+      'surat_kesehatan',
+      'dokumen_pendukung',
+    ];
+    const docType = String(req.body?.doc_type || '') as StudentDocumentType;
+    if (!allowedDocTypes.includes(docType)) {
+      res.status(400).json({ error: 'Jenis dokumen tidak valid.' });
+      return;
+    }
+
+    const docLabel = String(req.body?.doc_label || '').trim() || 'Dokumen Persyaratan';
+    const filePath = path.basename(String(req.body?.file_path || ''));
+    const fileName = path.basename(String(req.body?.file_name || ''));
+    const fileMime = String(req.body?.file_mime || 'application/octet-stream');
+    const fileSize = Math.max(0, Number(req.body?.file_size || 0));
+
+    if (!filePath || !fileName) {
+      res.status(400).json({ error: 'File dokumen wajib diunggah.' });
+      return;
+    }
+
+    const resolved = path.resolve(UPLOADS_DIR, filePath);
+    if (!resolved.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(resolved)) {
+      res.status(400).json({ error: 'File hasil upload tidak ditemukan di server.' });
+      return;
+    }
+
+    if (!Array.isArray(db.student_documents)) db.student_documents = [];
+
+    if (docType !== 'dokumen_pendukung') {
+      const existingSameSlot = db.student_documents.filter(
+        (d) => d.registration_id === reg.id && d.doc_type === docType
+      );
+      for (const old of existingSameSlot) {
+        const stillUsed = db.student_documents.some(
+          (d) => d.id !== old.id && d.file_path === old.file_path
+        );
+        if (!stillUsed) {
+          const oldPath = path.resolve(UPLOADS_DIR, path.basename(old.file_path));
+          if (oldPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(oldPath)) {
+            fs.unlinkSync(oldPath);
+          }
+        }
+      }
+      db.student_documents = db.student_documents.filter(
+        (d) => !(d.registration_id === reg.id && d.doc_type === docType)
+      );
+    }
+
+    const docItem: StudentDocumentItem = {
+      id: `doc-${crypto.randomUUID()}`,
+      registration_id: reg.id,
+      doc_type: docType,
+      doc_label: docLabel,
+      file_path: filePath,
+      file_name: fileName,
+      file_mime: fileMime,
+      file_size: fileSize,
+      uploaded_at: new Date().toISOString(),
+    };
+    db.student_documents.unshift(docItem);
+
+    const parentProfile = db.parent_profiles.find((p) => p.user_id === req.authUser!.id) || null;
+    const tempEnriched = enrichRegistration(db, reg);
+    reg.post_verification_completed =
+      computeDossierCompletion(tempEnriched, parentProfile).percentage === 100;
+    reg.updated_at = new Date().toISOString();
+
+    saveDatabase(db);
+    res.status(201).json({
+      document: docItem,
+      registration: enrichRegistration(db, reg),
+    });
+  });
+
+  // PARENT: DELETE STUDENT DOCUMENT
+  app.delete('/api/parent/documents/:docId', requireAuth, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    if (!Array.isArray(db.student_documents)) db.student_documents = [];
+    const target = db.student_documents.find((d) => d.id === req.params.docId);
+    if (!target) {
+      res.status(404).json({ error: 'Dokumen tidak ditemukan.' });
+      return;
+    }
+    const reg = db.registrations.find((r) => r.id === target.registration_id);
+    if (!reg || reg.parent_user_id !== req.authUser!.id) {
+      res.status(403).json({ error: 'Anda tidak berhak menghapus dokumen ini.' });
+      return;
+    }
+
+    db.student_documents = db.student_documents.filter((d) => d.id !== target.id);
+    const stillUsed = db.student_documents.some((d) => d.file_path === target.file_path);
+    if (!stillUsed) {
+      const oldPath = path.resolve(UPLOADS_DIR, path.basename(target.file_path));
+      if (oldPath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(oldPath)) {
+        fs.unlinkSync(oldPath);
+      }
+    }
+
+    const parentProfile = db.parent_profiles.find((p) => p.user_id === req.authUser!.id) || null;
+    const tempEnriched = enrichRegistration(db, reg);
+    reg.post_verification_completed =
+      computeDossierCompletion(tempEnriched, parentProfile).percentage === 100;
+    reg.updated_at = new Date().toISOString();
+
+    saveDatabase(db);
+    res.json({ registration: enrichRegistration(db, reg) });
+  });
+
   // ============================================================================
   // ADMIN ROUTES (Protected by requireAdmin)
   // ============================================================================
@@ -936,11 +1263,21 @@ async function startServer(): Promise<void> {
     const registrations = db.registrations.map((r) => enrichRegistration(db, r));
     const users = db.users.map((u) => {
       const pp = db.parent_profiles.find((p) => p.user_id === u.id);
+      const userRegs = db.registrations.filter((r) => r.parent_user_id === u.id);
+      const verifiedRegsCount = userRegs.filter((r) => {
+        const pay = db.payments.find((p) => p.registration_id === r.id);
+        return (
+          r.registration_status === 'verified' ||
+          r.registration_status === 'accepted' ||
+          pay?.payment_status === 'verified'
+        );
+      }).length;
       return {
         ...sanitizeUser(u),
         father_name: pp?.father_name ?? '',
         mother_name: pp?.mother_name ?? '',
-        registrations_count: db.registrations.filter((r) => r.parent_user_id === u.id).length,
+        registrations_count: userRegs.length,
+        verified_registrations_count: verifiedRegsCount,
       };
     });
     res.json({
@@ -1015,14 +1352,17 @@ async function startServer(): Promise<void> {
   });
 
   // ADMIN: UPDATE REGISTRATION STATUS OR EDIT PERMISSION
-  app.put('/api/admin/registrations/:id/status', requireAdmin, (req: Request, res: Response) => {
+  app.put('/api/admin/registrations/:id/status', requireAdmin, (req: AuthenticatedRequest, res: Response) => {
     const db = loadDatabase();
     const reg = db.registrations.find((r) => r.id === req.params.id);
     if (!reg) {
       res.status(404).json({ error: 'Data pendaftar tidak ditemukan.' });
       return;
     }
+    const now = new Date().toISOString();
     const status = req.body?.registration_status as RegistrationStatus | undefined;
+    const verifyPaymentToo = Boolean(req.body?.verify_payment);
+
     if (status && ['draft', 'submitted', 'under_review', 'verified', 'accepted', 'rejected'].includes(status)) {
       reg.registration_status = status;
       if (status === 'verified' || status === 'accepted') {
@@ -1030,12 +1370,33 @@ async function startServer(): Promise<void> {
         if (parentUser) {
           parentUser.is_active = true;
         }
+        if (verifyPaymentToo) {
+          const payment = db.payments.find((p) => p.registration_id === reg.id);
+          if (payment && payment.payment_status !== 'verified') {
+            const prevStatus = payment.payment_status;
+            payment.payment_status = 'verified';
+            payment.verified_by = req.authUser!.id;
+            payment.verified_by_name = req.authUser!.username;
+            payment.verified_at = now;
+            payment.admin_notes = 'Diverifikasi oleh administrator melalui Data Pendaftar.';
+            payment.updated_at = now;
+            db.payment_history.push({
+              id: `ph-${crypto.randomUUID()}`,
+              payment_id: payment.id,
+              previous_status: prevStatus,
+              new_status: 'verified',
+              notes: payment.admin_notes,
+              changed_by_name: `Admin (${req.authUser!.username})`,
+              created_at: now,
+            });
+          }
+        }
       }
     }
     if (typeof req.body?.allow_parent_edit === 'boolean') {
       reg.allow_parent_edit = req.body.allow_parent_edit;
     }
-    reg.updated_at = new Date().toISOString();
+    reg.updated_at = now;
     saveDatabase(db);
     res.json({ registration: enrichRegistration(db, reg) });
   });
@@ -1135,6 +1496,53 @@ async function startServer(): Promise<void> {
     db.announcements = db.announcements.filter((a) => a.id !== req.params.id);
     saveDatabase(db);
     res.json({ allAnnouncements: db.announcements });
+  });
+
+  // ADMIN: VERIFY PARENT ACCOUNT & UNLOCK LOGIN
+  app.post('/api/admin/users/:userId/verify-account', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const db = loadDatabase();
+    const target = db.users.find((u) => u.id === req.params.userId);
+    if (!target) {
+      res.status(404).json({ error: 'Akun pengguna tidak ditemukan.' });
+      return;
+    }
+
+    const now = new Date().toISOString();
+    target.is_active = true;
+
+    let updatedCount = 0;
+    for (const reg of db.registrations) {
+      if (reg.parent_user_id === target.id && reg.registration_status !== 'rejected') {
+        if (reg.registration_status !== 'verified' && reg.registration_status !== 'accepted') {
+          reg.registration_status = 'verified';
+          reg.allow_parent_edit = false;
+          reg.updated_at = now;
+          updatedCount += 1;
+        }
+        const payment = db.payments.find((p) => p.registration_id === reg.id);
+        if (payment && payment.payment_status !== 'verified') {
+          const prevStatus = payment.payment_status;
+          payment.payment_status = 'verified';
+          payment.verified_by = req.authUser!.id;
+          payment.verified_by_name = req.authUser!.username;
+          payment.verified_at = now;
+          payment.admin_notes = 'Akun & pendaftaran diverifikasi oleh administrator.';
+          payment.updated_at = now;
+          db.payment_history.push({
+            id: `ph-${crypto.randomUUID()}`,
+            payment_id: payment.id,
+            previous_status: prevStatus,
+            new_status: 'verified',
+            notes: payment.admin_notes,
+            changed_by_name: `Admin (${req.authUser!.username})`,
+            created_at: now,
+          });
+        }
+      }
+    }
+
+    saveDatabase(db);
+    res.json({ user: sanitizeUser(target), updatedCount });
   });
 
   // ADMIN: ACCOUNT MANAGEMENT

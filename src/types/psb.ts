@@ -40,6 +40,88 @@ export interface UserProfile {
   created_at: string;
 }
 
+export interface ParentExtendedProfile {
+  father_nik?: string;
+  father_birth_place?: string;
+  father_birth_date?: string;
+  father_education?: string;
+  father_occupation?: string;
+  father_workplace?: string;
+  father_income?: string;
+  father_email?: string;
+  mother_nik?: string;
+  mother_birth_place?: string;
+  mother_birth_date?: string;
+  mother_education?: string;
+  mother_occupation?: string;
+  mother_workplace?: string;
+  mother_income?: string;
+  mother_email?: string;
+  emergency_contact_name?: string;
+  emergency_contact_relation?: string;
+  emergency_contact_phone?: string;
+  updated_at?: string;
+}
+
+export interface StudentExtendedProfile {
+  nik?: string;
+  birth_certificate_number?: string;
+  family_card_number?: string;
+  child_order?: number;
+  siblings_total?: number;
+  religion?: string;
+  citizenship?: string;
+  daily_language?: string;
+  living_with?: string;
+  transportation?: string;
+  distance_km?: string;
+  travel_time_minutes?: string;
+  hobbies?: string;
+  aspirations?: string;
+  updated_at?: string;
+}
+
+export interface StudentHealthProfile {
+  blood_type?: 'A' | 'B' | 'AB' | 'O' | 'Belum Diketahui';
+  rhesus?: '+' | '-' | 'Belum Diketahui';
+  height_cm?: number | null;
+  weight_kg?: number | null;
+  head_circumference_cm?: number | null;
+  vision_condition?: string;
+  hearing_condition?: string;
+  medical_history?: string;
+  allergies?: string;
+  immunization_status?: string;
+  immunization_notes?: string;
+  routine_medication?: string;
+  dietary_restrictions?: string;
+  special_medical_notes?: string;
+  preferred_clinic_or_doctor?: string;
+  health_insurance_number?: string;
+  updated_at?: string;
+}
+
+export type StudentDocumentType =
+  | 'pas_foto_siswa'
+  | 'kartu_keluarga'
+  | 'ktp_ayah'
+  | 'ktp_ibu'
+  | 'akta_kelahiran'
+  | 'surat_kesehatan'
+  | 'dokumen_pendukung';
+
+export interface StudentDocumentItem {
+  id: string;
+  registration_id: string;
+  doc_type: StudentDocumentType;
+  doc_label: string;
+  file_path: string;
+  file_name: string;
+  file_mime: string;
+  file_size: number;
+  uploaded_at: string;
+}
+
 export interface ParentProfile {
   id: string;
   user_id: string;
@@ -48,6 +130,7 @@ export interface ParentProfile {
   father_phone: string;
   mother_phone: string;
   address: string;
+  extended_profile?: ParentExtendedProfile | null;
   created_at: string;
   updated_at: string;
 }
@@ -121,6 +204,10 @@ export interface RegistrationRecord {
   parent_email?: string;
   parent_username?: string;
   payment?: PaymentRecord;
+  student_extended?: StudentExtendedProfile | null;
+  health_profile?: StudentHealthProfile | null;
+  documents?: StudentDocumentItem[];
+  post_verification_completed?: boolean;
 }
 
 export interface SchoolSettings {

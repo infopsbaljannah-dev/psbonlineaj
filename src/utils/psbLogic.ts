@@ -1,11 +1,13 @@
 import type {
   EducationUnit,
   FeeBreakdown,
+  ParentProfile,
   PaymentStatus,
   PraDasarMultiFeeRule,
   RegistrationFeeConfig,
   RegistrationRecord,
   RegistrationStatus,
+  StudentDocumentType,
 } from '../types/psb';
 
 export const INFORMATION_SOURCE_OPTIONS = [
@@ -412,4 +414,148 @@ export function evaluateParentLoginAccess(
 
   return { allowed: true };
 }
+
+export function isRegistrationVerified(
+  reg: Pick<RegistrationRecord, 'registration_status' | 'payment'> | null | undefined
+): boolean {
+  if (!reg) return false;
+  return (
+    reg.registration_status === 'verified' ||
+    reg.registration_status === 'accepted' ||
+    reg.payment?.payment_status === 'verified'
+  );
+}
+
+export function validateNik(nik: string): { valid: boolean; normalized: string; error?: string } {
+  const digits = nik.replace(/\D/g, '');
+  if (!digits) {
+    return { valid: false, normalized: '', error: 'NIK wajib diisi (16 digit angka).' };
+  }
+  if (!/^\d{16}$/.test(digits)) {
+    return { valid: false, normalized: digits, error: 'NIK harus terdiri dari tepat 16 digit angka.' };
+  }
+  return { valid: true, normalized: digits };
+}
+
+export const STANDARD_DOCUMENT_SLOTS: Array<{
+  type: StudentDocumentType;
+  label: string;
+  description: string;
+  required: boolean;
+}> = [
+  {
+    type: 'pas_foto_siswa',
+    label: 'Pas Foto Siswa',
+    description: 'Foto formal terbaru calon siswa (berwarna, latar belakang polos).',
+    required: true,
+  },
+  {
+    type: 'kartu_keluarga',
+    label: 'Kartu Keluarga (KK)',
+    description: 'Scan atau foto Kartu Keluarga terbaru yang memuat nama calon siswa.',
+    required: true,
+  },
+  {
+    type: 'ktp_ayah',
+    label: 'KTP Ayah',
+    description: 'Scan atau foto e-KTP Ayah kandung / wali.',
+    required: true,
+  },
+  {
+    type: 'ktp_ibu',
+    label: 'KTP Bunda / Ibu',
+    description: 'Scan atau foto e-KTP Bunda / Ibu kandung / wali.',
+    required: true,
+  },
+  {
+    type: 'akta_kelahiran',
+    label: 'Akta Kelahiran Siswa',
+    description: 'Scan atau foto Akta Kelahiran resmi calon siswa.',
+    required: true,
+  },
+  {
+    type: 'surat_kesehatan',
+    label: 'Surat Keterangan Sehat',
+    description: 'Surat keterangan sehat dari dokter/puskesmas/klinik atau catatan imunisasi.',
+    required: true,
+  },
+];
+
+export interface DossierCompletionSummary {
+  studentDone: boolean;
+  parentDone: boolean;
+  healthDone: boolean;
+  documentsDone: boolean;
+  uploadedRequiredDocsCount: number;
+  totalRequiredDocsCount: number;
+  completedSections: number;
+  totalSections: number;
+  percentage: number;
+  missingItems: string[];
+}
+
+export function computeDossierCompletion(
+  reg: RegistrationRecord,
+  parentProfile?: ParentProfile | null
+): DossierCompletionSummary {
+  const se = reg.student_extended;
+  const pe = parentProfile?.extended_profile || reg.parent_profile?.extended_profile;
+  const hp = reg.health_profile;
+  const docs = reg.documents || [];
+
+  const studentDone = Boolean(
+    se?.nik?.trim() &&
+      se?.family_card_number?.trim() &&
+      se?.religion?.trim() &&
+      Number(se?.child_order || 0) >= 1
+  );
+
+  const parentDone = Boolean(
+    pe?.father_nik?.trim() &&
+      pe?.father_occupation?.trim() &&
+      pe?.mother_nik?.trim() &&
+      pe?.mother_occupation?.trim()
+  );
+
+  const healthDone = Boolean(
+    hp?.blood_type &&
+      Number(hp?.height_cm || 0) > 0 &&
+      Number(hp?.weight_kg || 0) > 0 &&
+      hp?.immunization_status?.trim()
+  );
+
+  const requiredSlots = STANDARD_DOCUMENT_SLOTS.filter((s) => s.required);
+  const uploadedRequiredDocsCount = requiredSlots.filter((slot) =>
+    docs.some((d) => d.doc_type === slot.type && Boolean(d.file_path))
+  ).length;
+  const documentsDone = uploadedRequiredDocsCount >= requiredSlots.length;
+
+  const missingItems: string[] = [];
+  if (!studentDone) missingItems.push('Profil Lengkap Siswa');
+  if (!parentDone) missingItems.push('Data Lengkap Orang Tua');
+  if (!healthDone) missingItems.push('Data Kesehatan Siswa');
+  if (!documentsDone) {
+    missingItems.push(
+      `Dokumen Persyaratan (${uploadedRequiredDocsCount}/${requiredSlots.length} berkas wajib)`
+    );
+  }
+
+  const completedSections =
+    Number(studentDone) + Number(parentDone) + Number(healthDone) + Number(documentsDone);
+  const totalSections = 4;
+
+  return {
+    studentDone,
+    parentDone,
+    healthDone,
+    documentsDone,
+    uploadedRequiredDocsCount,
+    totalRequiredDocsCount: requiredSlots.length,
+    completedSections,
+    totalSections,
+    percentage: Math.round((completedSections / totalSections) * 100),
+    missingItems,
+  };
+}
+
 

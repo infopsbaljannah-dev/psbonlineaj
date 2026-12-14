@@ -15,6 +15,7 @@ import type {
   RegistrationRecord,
   SchoolQuota,
   SchoolSettings,
+  StudentDocumentItem,
   SupabaseConnectionConfig,
   UserProfile,
 } from '../types/psb';
@@ -37,6 +38,7 @@ export interface PersistedDatabase {
   registration_fees: RegistrationFeeConfig[];
   announcements: Announcement[];
   used_idempotency_keys: string[];
+  student_documents?: StudentDocumentItem[];
   supabase_config?: SupabaseConnectionConfig;
   backup_logs?: BackupLogEntry[];
 }
@@ -446,6 +448,7 @@ function buildSeedDatabase(): PersistedDatabase {
     registration_fees: fees,
     announcements,
     used_idempotency_keys: [],
+    student_documents: [],
     supabase_config: getDefaultSupabaseConfig(),
     backup_logs: [],
   };
@@ -500,6 +503,9 @@ export function loadDatabase(): PersistedDatabase {
     try {
       const raw = fs.readFileSync(DB_FILE, 'utf8');
       cachedDb = JSON.parse(raw) as PersistedDatabase;
+      if (!Array.isArray(cachedDb.student_documents)) {
+        cachedDb.student_documents = [];
+      }
       if (ensureConfiguredAdmin(cachedDb)) {
         saveDatabase(cachedDb);
       }
@@ -591,12 +597,17 @@ export function enrichRegistration(
         .sort((a, b) => b.created_at.localeCompare(a.created_at))
     : [];
 
+  const documents = (db.student_documents || [])
+    .filter((d) => d.registration_id === reg.id)
+    .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at));
+
   return {
     ...reg,
     parent_profile: parentProfile,
     parent_email: parentUser?.email ?? undefined,
     parent_username: parentUser?.username ?? undefined,
     payment: payment ? { ...payment, history } : undefined,
+    documents,
   };
 }
 

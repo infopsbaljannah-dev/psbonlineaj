@@ -3,17 +3,20 @@ import assert from 'node:assert/strict';
 import {
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  computeDossierCompletion,
   evaluateParentLoginAccess,
   exportRegistrationsToCSV,
   formatCurrencyIDR,
   formatRegistrationNumber,
   isOfficialPaidReceipt,
+  isRegistrationVerified,
   validateIndonesianPhone,
+  validateNik,
   validatePassword,
   validateUploadFile,
   validateUsername,
 } from './psbLogic';
-import type { RegistrationFeeConfig, RegistrationRecord } from '../types/psb';
+import type { ParentProfile, RegistrationFeeConfig, RegistrationRecord } from '../types/psb';
 
 const sampleFees: RegistrationFeeConfig[] = [
   { id: '1', unit: 'Pra Dasar', education_level: 'Toddler', fee_amount: 500000, additional_inclusion_fee: 200000, academic_year: '2026/2027' },
@@ -178,4 +181,93 @@ test('evaluateParentLoginAccess blocks unverified parents and allows verified or
   assert.equal(disabledUser.allowed, false);
   assert.equal(disabledUser.reason, 'disabled');
 });
+
+test('validateNik enforces 16 digits and computeDossierCompletion tracks 4 post-verification sections', () => {
+  assert.equal(validateNik('3276012345678901').valid, true);
+  assert.equal(validateNik('3276 0123 4567 8901').normalized, '3276012345678901');
+  assert.equal(validateNik('12345').valid, false);
+
+  const reg: RegistrationRecord = {
+    id: 'r1',
+    registration_number: 'PSB-2026-00001',
+    parent_id: 'pp1',
+    parent_user_id: 'u1',
+    academic_year: '2026/2027',
+    registration_path: 'Gelombang 1',
+    procedure_contact: 'Keduanya',
+    information_sources: ['Website Sekolah IAS Al-Jannah.'],
+    other_information_source: '',
+    student_name: 'Zayd',
+    birth_place: 'Depok',
+    birth_date: '2020-01-01',
+    age: 6,
+    age_label: '6 tahun 0 bulan',
+    gender: 'Laki-laki',
+    unit: 'SD',
+    education_levels: ['Kelas 1'],
+    student_address: 'Depok',
+    special_needs: false,
+    special_needs_description: '',
+    previous_school: '',
+    sibling_count: 1,
+    is_transfer: false,
+    transfer_previous_school: '',
+    transfer_last_grade: '',
+    transfer_reason: '',
+    registration_status: 'verified',
+    allow_parent_edit: false,
+    created_at: '2026-11-20T00:00:00Z',
+    updated_at: '2026-11-20T00:00:00Z',
+    student_extended: {
+      nik: '3276012345678901',
+      family_card_number: '3276019876543210',
+      religion: 'Islam',
+      child_order: 1,
+    },
+    health_profile: {
+      blood_type: 'O',
+      height_cm: 115,
+      weight_kg: 21,
+      immunization_status: 'Lengkap',
+    },
+    documents: [
+      { id: 'd1', registration_id: 'r1', doc_type: 'pas_foto_siswa', doc_label: 'Pas Foto Siswa', file_path: 'f1.jpg', file_name: 'f1.jpg', file_mime: 'image/jpeg', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+      { id: 'd2', registration_id: 'r1', doc_type: 'kartu_keluarga', doc_label: 'Kartu Keluarga', file_path: 'f2.pdf', file_name: 'f2.pdf', file_mime: 'application/pdf', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+      { id: 'd3', registration_id: 'r1', doc_type: 'ktp_ayah', doc_label: 'KTP Ayah', file_path: 'f3.jpg', file_name: 'f3.jpg', file_mime: 'image/jpeg', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+      { id: 'd4', registration_id: 'r1', doc_type: 'ktp_ibu', doc_label: 'KTP Bunda', file_path: 'f4.jpg', file_name: 'f4.jpg', file_mime: 'image/jpeg', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+      { id: 'd5', registration_id: 'r1', doc_type: 'akta_kelahiran', doc_label: 'Akta Kelahiran', file_path: 'f5.pdf', file_name: 'f5.pdf', file_mime: 'application/pdf', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+      { id: 'd6', registration_id: 'r1', doc_type: 'surat_kesehatan', doc_label: 'Surat Kesehatan', file_path: 'f6.pdf', file_name: 'f6.pdf', file_mime: 'application/pdf', file_size: 1000, uploaded_at: '2026-11-20T00:00:00Z' },
+    ],
+  };
+
+  assert.equal(isRegistrationVerified(reg), true);
+  const partial = computeDossierCompletion(reg, null);
+  assert.equal(partial.studentDone, true);
+  assert.equal(partial.parentDone, false);
+  assert.equal(partial.healthDone, true);
+  assert.equal(partial.documentsDone, true);
+  assert.equal(partial.percentage, 75);
+
+  const parentProfile: ParentProfile = {
+    id: 'pp1',
+    user_id: 'u1',
+    father_name: 'Bapak',
+    mother_name: 'Ibu',
+    father_phone: '081234567890',
+    mother_phone: '081234567891',
+    address: 'Depok',
+    created_at: '2026-11-20T00:00:00Z',
+    updated_at: '2026-11-20T00:00:00Z',
+    extended_profile: {
+      father_nik: '3276010000000001',
+      father_occupation: 'Karyawan',
+      mother_nik: '3276010000000002',
+      mother_occupation: 'Guru',
+    },
+  };
+  const complete = computeDossierCompletion(reg, parentProfile);
+  assert.equal(complete.percentage, 100);
+  assert.equal(complete.missingItems.length, 0);
+});
+
 

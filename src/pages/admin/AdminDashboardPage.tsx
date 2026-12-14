@@ -7,10 +7,12 @@ import {
   Download,
   Eye,
   FileText,
+  HeartPulse,
   Loader2,
   LogOut,
   Menu,
   Moon,
+  Paperclip,
   Plus,
   Printer,
   Save,
@@ -19,6 +21,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  UserCheck,
   Users,
   X,
   XCircle,
@@ -47,8 +50,11 @@ import type {
   UserRole,
 } from '../../types/psb';
 import {
+  computeDossierCompletion,
   exportRegistrationsToCSV,
   formatCurrencyIDR,
+  isRegistrationVerified,
+  STANDARD_DOCUMENT_SLOTS,
 } from '../../utils/psbLogic';
 
 type AdminTab = 'statistik' | 'pendaftar' | 'verifikasi' | 'pengaturan' | 'akun' | 'database';
@@ -100,15 +106,18 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     filePath: string | null;
     fileName: string | null;
     fileMime: string | null;
-  }>({ open: false, filePath: null, fileName: null, fileMime: null });
+    title?: string | null;
+  }>({ open: false, filePath: null, fileName: null, fileMime: null, title: null });
 
-  // Payment Verification Dialog
+  // Payment & Account Verification State
   const [verifyTarget, setVerifyTarget] = useState<{
     reg: RegistrationRecord;
     decision: 'verified' | 'rejected';
   } | null>(null);
   const [adminNoteInput, setAdminNoteInput] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [verifyingRowId, setVerifyingRowId] = useState<string | null>(null);
+  const [verifyingAccountId, setVerifyingAccountId] = useState<string | null>(null);
 
   // Settings Form State
   const [editSettings, setEditSettings] = useState<SchoolSettings | null>(null);
@@ -139,6 +148,10 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       setEditSettings(payload.overview.settings);
       setEditQuotas(payload.allQuotas);
       setEditFees(payload.allFees);
+      setDetailTarget((prev) =>
+        prev ? payload.registrations.find((item) => item.id === prev.id) || null : null
+      );
+      return payload;
     } catch (err) {
       showToast(
         'Gagal memuat dashboard admin',
@@ -365,6 +378,52 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
       showToast('Akun diperbarui', undefined, 'success');
     } catch (err) {
       showToast('Gagal memperbarui akun', err instanceof Error ? err.message : undefined, 'error');
+    }
+  };
+
+  const handleVerifyFromList = async (reg: RegistrationRecord) => {
+    if (!token) return;
+    setVerifyingRowId(reg.id);
+    try {
+      await psbService.updateRegistrationStatus(token, reg.id, 'verified', false, {
+        verify_payment: true,
+      });
+      await loadDashboard();
+      showToast(
+        'Pendaftaran & akun diverifikasi',
+        `Orang tua untuk ${reg.student_name} (${reg.registration_number}) kini sudah dapat login.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        'Gagal memverifikasi pendaftaran',
+        err instanceof Error ? err.message : undefined,
+        'error'
+      );
+    } finally {
+      setVerifyingRowId(null);
+    }
+  };
+
+  const handleVerifyParentAccount = async (userId: string, username: string) => {
+    if (!token) return;
+    setVerifyingAccountId(userId);
+    try {
+      await psbService.verifyParentAccountAdmin(token, userId);
+      await loadDashboard();
+      showToast(
+        'Akun orang tua diverifikasi',
+        `Akun "${username}" telah diaktifkan dan pendaftaran disetujui untuk login.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(
+        'Gagal memverifikasi akun orang tua',
+        err instanceof Error ? err.message : undefined,
+        'error'
+      );
+    } finally {
+      setVerifyingAccountId(null);
     }
   };
 
@@ -781,80 +840,111 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     <table className="w-full text-left text-xs">
                       <thead>
                         <tr className="border-b border-stone-200 text-[11px] uppercase tracking-wider text-stone-500 dark:border-stone-800 dark:text-stone-400">
-                          <th className="px-4 py-3">No. PSB</th>
-                          <th className="px-4 py-3">Nama Siswa</th>
-                          <th className="px-4 py-3">Unit & Jenjang</th>
-                          <th className="px-4 py-3">Jalur</th>
-                          <th className="px-4 py-3">Status Daftar</th>
-                          <th className="px-4 py-3">Status Bayar</th>
-                          <th className="px-4 py-3 text-right">Biaya</th>
-                          <th className="no-print px-4 py-3 text-right">Aksi</th>
+                          <th className="px-3 py-3">No. PSB</th>
+                          <th className="px-3 py-3">Nama Siswa</th>
+                          <th className="px-3 py-3">Unit & Jenjang</th>
+                          <th className="px-3 py-3">Jalur</th>
+                          <th className="px-3 py-3">Status Daftar</th>
+                          <th className="px-3 py-3">Status Bayar</th>
+                          <th className="px-3 py-3">Kelengkapan</th>
+                          <th className="px-3 py-3 text-right">Biaya</th>
+                          <th className="no-print px-3 py-3 text-right">Aksi</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
                         {paginatedRegistrations.length === 0 ? (
                           <tr>
-                            <td colSpan={8} className="px-4 py-10 text-center text-stone-500">
+                            <td colSpan={9} className="px-3 py-10 text-center text-stone-500">
                               Tidak ada data pendaftar yang sesuai dengan filter.
                             </td>
                           </tr>
                         ) : (
-                          paginatedRegistrations.map((reg) => (
-                            <tr
-                              key={reg.id}
-                              className="hover:bg-stone-50/80 dark:hover:bg-stone-800/40"
-                            >
-                              <td className="font-mono-tabular whitespace-nowrap px-4 py-3 font-semibold text-emerald-800 dark:text-emerald-400">
-                                {reg.registration_number}
-                              </td>
-                              <td className="px-4 py-3">
-                                <p className="font-semibold text-stone-900 dark:text-stone-100">
-                                  {reg.student_name}
-                                </p>
-                                <p className="text-[11px] text-stone-500">
-                                  {reg.created_at.slice(0, 10)}
-                                </p>
-                              </td>
-                              <td className="px-4 py-3">
-                                <p className="font-medium">{reg.unit}</p>
-                                <p className="text-[11px] text-stone-500">
-                                  {reg.education_levels.join(', ')}
-                                </p>
-                              </td>
-                              <td className="px-4 py-3">{reg.registration_path}</td>
-                              <td className="px-4 py-3">
-                                <RegistrationStatusIndicator status={reg.registration_status} />
-                              </td>
-                              <td className="px-4 py-3">
-                                <PaymentStatusIndicator
-                                  status={reg.payment?.payment_status || 'unpaid'}
-                                />
-                              </td>
-                              <td className="font-mono-tabular whitespace-nowrap px-4 py-3 text-right font-semibold">
-                                {formatCurrencyIDR(reg.payment?.payment_amount || 0)}
-                              </td>
-                              <td className="no-print whitespace-nowrap px-4 py-3 text-right">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setDetailTarget(reg)}
-                                    className="rounded-lg border border-stone-300 px-2.5 py-1 font-semibold hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
-                                  >
-                                    Detail
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setPdfModal({ open: true, mode: 'receipt', reg })
-                                    }
-                                    className="rounded-lg bg-emerald-800 px-2.5 py-1 font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
-                                  >
-                                    Nota
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))
+                          paginatedRegistrations.map((reg) => {
+                            const verified = isRegistrationVerified(reg);
+                            const completion = computeDossierCompletion(reg, reg.parent_profile);
+                            return (
+                              <tr
+                                key={reg.id}
+                                className="hover:bg-stone-50/80 dark:hover:bg-stone-800/40"
+                              >
+                                <td className="font-mono-tabular whitespace-nowrap px-3 py-2.5 font-semibold text-emerald-800 dark:text-emerald-400">
+                                  {reg.registration_number}
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <p className="font-semibold text-stone-900 dark:text-stone-100">
+                                    {reg.student_name}
+                                  </p>
+                                  <p className="text-[11px] text-stone-500">
+                                    {reg.created_at.slice(0, 10)}
+                                  </p>
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <p className="font-medium">{reg.unit}</p>
+                                  <p className="text-[11px] text-stone-500">
+                                    {reg.education_levels.join(', ')}
+                                  </p>
+                                </td>
+                                <td className="px-3 py-2.5">{reg.registration_path}</td>
+                                <td className="px-3 py-2.5">
+                                  <RegistrationStatusIndicator status={reg.registration_status} />
+                                </td>
+                                <td className="px-3 py-2.5">
+                                  <PaymentStatusIndicator
+                                    status={reg.payment?.payment_status || 'unpaid'}
+                                  />
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2.5">
+                                  {!verified ? (
+                                    <span className="text-[11px] text-stone-400">Belum Verifikasi</span>
+                                  ) : completion.percentage === 100 ? (
+                                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                      Lengkap 100%
+                                    </span>
+                                  ) : (
+                                    <span className="font-mono-tabular inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                                      Berkas: {completion.percentage}%
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="font-mono-tabular whitespace-nowrap px-3 py-2.5 text-right font-semibold">
+                                  {formatCurrencyIDR(reg.payment?.payment_amount || 0)}
+                                </td>
+                                <td className="no-print whitespace-nowrap px-3 py-2.5 text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    {!verified && (
+                                      <button
+                                        type="button"
+                                        disabled={verifyingRowId === reg.id}
+                                        onClick={() => handleVerifyFromList(reg)}
+                                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-2 py-1 font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+                                      >
+                                        <UserCheck className="h-3.5 w-3.5" />
+                                        <span>
+                                          {verifyingRowId === reg.id ? 'Proses...' : 'Verifikasi'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setDetailTarget(reg)}
+                                      className="rounded-lg border border-stone-300 px-2 py-1 font-semibold hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
+                                    >
+                                      Detail
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setPdfModal({ open: true, mode: 'receipt', reg })
+                                      }
+                                      className="rounded-lg bg-emerald-800 px-2 py-1 font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
+                                    >
+                                      Nota
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
                         )}
                       </tbody>
                     </table>
@@ -1310,63 +1400,98 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                           </td>
                         </tr>
                       ) : (
-                        (data?.users || []).map((u) => (
-                          <tr key={u.id}>
-                            <td className="px-4 py-3">
-                              <p className="font-semibold">{u.username}</p>
-                              <p className="text-[11px] text-stone-500">{u.email}</p>
-                            </td>
-                            <td className="px-4 py-3 text-stone-600 dark:text-stone-300">
-                              {u.father_name ? `${u.father_name} / ${u.mother_name}` : '—'}
-                            </td>
-                            <td className="px-4 py-3 font-semibold uppercase">{u.role}</td>
-                            <td className="px-4 py-3">
-                              <span
-                                className={
-                                  u.is_active
-                                    ? 'font-semibold text-emerald-700 dark:text-emerald-400'
-                                    : 'font-semibold text-red-600 dark:text-red-400'
-                                }
-                              >
-                                {u.is_active ? 'Aktif' : 'Nonaktif'}
-                              </span>
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex gap-2">
-                                <button
-                                  type="button"
-                                  disabled={u.id === user?.id}
-                                  onClick={() =>
-                                    setUserConfirm({
-                                      userId: u.id,
-                                      username: u.username,
-                                      action: 'toggle_active',
-                                      nextActive: !u.is_active,
-                                    })
-                                  }
-                                  className="rounded-lg border border-stone-300 px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-stone-700"
-                                >
-                                  {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={u.id === user?.id}
-                                  onClick={() =>
-                                    setUserConfirm({
-                                      userId: u.id,
-                                      username: u.username,
-                                      action: 'toggle_role',
-                                      nextRole: u.role === 'admin' ? 'parent' : 'admin',
-                                    })
-                                  }
-                                  className="rounded-lg border border-stone-300 px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-stone-700"
-                                >
-                                  {u.role === 'admin' ? 'Jadikan Parent' : 'Jadikan Admin'}
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))
+                        (data?.users || []).map((u) => {
+                          const regCount = u.registrations_count ?? 0;
+                          const verifiedCount = u.verified_registrations_count ?? 0;
+                          const isPendingVerification =
+                            u.role === 'parent' && regCount > 0 && verifiedCount === 0;
+                          const canVerifyAccount = u.role === 'parent' && verifiedCount === 0;
+                          return (
+                            <tr key={u.id}>
+                              <td className="px-4 py-3">
+                                <p className="font-semibold">{u.username}</p>
+                                <p className="text-[11px] text-stone-500">{u.email}</p>
+                              </td>
+                              <td className="px-4 py-3 text-stone-600 dark:text-stone-300">
+                                <p>{u.father_name ? `${u.father_name} / ${u.mother_name}` : '—'}</p>
+                                {u.role === 'parent' && (
+                                  <p className="text-[11px] text-stone-500">
+                                    {regCount} pendaftaran ({verifiedCount} terverifikasi)
+                                  </p>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 font-semibold uppercase">{u.role}</td>
+                              <td className="px-4 py-3">
+                                {!u.is_active ? (
+                                  <span className="font-semibold text-red-600 dark:text-red-400">
+                                    Nonaktif
+                                  </span>
+                                ) : isPendingVerification ? (
+                                  <span className="font-semibold text-amber-700 dark:text-amber-400">
+                                    Menunggu Verifikasi
+                                  </span>
+                                ) : u.role === 'parent' ? (
+                                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                    Terverifikasi & Aktif
+                                  </span>
+                                ) : (
+                                  <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                                    Aktif
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3 text-right">
+                                <div className="inline-flex flex-wrap justify-end gap-2">
+                                  {canVerifyAccount && (
+                                    <button
+                                      type="button"
+                                      disabled={verifyingAccountId === u.id}
+                                      onClick={() => handleVerifyParentAccount(u.id, u.username)}
+                                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-800 px-2.5 py-1 font-semibold text-white hover:bg-emerald-900 disabled:opacity-60 dark:bg-emerald-700"
+                                    >
+                                      <UserCheck className="h-3.5 w-3.5" />
+                                      <span>
+                                        {verifyingAccountId === u.id
+                                          ? 'Memproses...'
+                                          : 'Verifikasi Akun'}
+                                      </span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={u.id === user?.id}
+                                    onClick={() =>
+                                      setUserConfirm({
+                                        userId: u.id,
+                                        username: u.username,
+                                        action: 'toggle_active',
+                                        nextActive: !u.is_active,
+                                      })
+                                    }
+                                    className="rounded-lg border border-stone-300 px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-stone-700"
+                                  >
+                                    {u.is_active ? 'Nonaktifkan' : 'Aktifkan'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={u.id === user?.id}
+                                    onClick={() =>
+                                      setUserConfirm({
+                                        userId: u.id,
+                                        username: u.username,
+                                        action: 'toggle_role',
+                                        nextRole: u.role === 'admin' ? 'parent' : 'admin',
+                                      })
+                                    }
+                                    className="rounded-lg border border-stone-300 px-2.5 py-1 font-semibold disabled:opacity-40 dark:border-stone-700"
+                                  >
+                                    {u.role === 'admin' ? 'Jadikan Parent' : 'Jadikan Admin'}
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -1462,26 +1587,256 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
           aria-label="Detail Data Pendaftar"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
         >
-          <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 shadow-xl dark:border-stone-800 dark:bg-[#131F18]">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-3 dark:border-stone-800">
-              <h3 className="text-base font-bold">
-                Data Lengkap — {detailTarget.registration_number}
-              </h3>
+          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-stone-200 bg-white p-6 shadow-xl dark:border-stone-800 dark:bg-[#131F18]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-200 pb-3 dark:border-stone-800">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h3 className="text-base font-bold">
+                  Data Lengkap — {detailTarget.registration_number}
+                </h3>
+                <RegistrationStatusIndicator status={detailTarget.registration_status} />
+                <PaymentStatusIndicator
+                  status={detailTarget.payment?.payment_status || 'unpaid'}
+                />
+              </div>
               <button type="button" onClick={() => setDetailTarget(null)} aria-label="Tutup detail">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-              <div><span className="text-stone-500">Nama Siswa</span><p className="text-sm font-semibold">{detailTarget.student_name}</p></div>
-              <div><span className="text-stone-500">TTL / Umur</span><p className="text-sm font-semibold">{detailTarget.birth_place}, {detailTarget.birth_date} ({detailTarget.age_label})</p></div>
-              <div><span className="text-stone-500">Unit & Jenjang</span><p className="text-sm font-semibold">{detailTarget.unit} · {detailTarget.education_levels.join(', ')}</p></div>
-              <div><span className="text-stone-500">Jalur & Kontak Prosedur</span><p className="text-sm font-semibold">{detailTarget.registration_path} · {detailTarget.procedure_contact}</p></div>
-              <div className="sm:col-span-2"><span className="text-stone-500">Alamat</span><p className="font-semibold">{detailTarget.student_address}</p></div>
-              <div><span className="text-stone-500">Ayah</span><p className="font-semibold">{detailTarget.parent_profile?.father_name} ({detailTarget.parent_profile?.father_phone})</p></div>
-              <div><span className="text-stone-500">Ibu</span><p className="font-semibold">{detailTarget.parent_profile?.mother_name} ({detailTarget.parent_profile?.mother_phone})</p></div>
-              <div className="sm:col-span-2"><span className="text-stone-500">Sumber Informasi</span><p className="font-semibold">{detailTarget.information_sources.join(', ')} {detailTarget.other_information_source ? `(${detailTarget.other_information_source})` : ''}</p></div>
-            </div>
+
+            {(() => {
+              const summary = computeDossierCompletion(detailTarget, detailTarget.parent_profile);
+              const se = detailTarget.student_extended;
+              const pe = detailTarget.parent_profile?.extended_profile;
+              const hp = detailTarget.health_profile;
+              const docs = detailTarget.documents || [];
+              const extraDocs = docs.filter((d) => d.doc_type === 'dokumen_pendukung');
+
+              return (
+                <div className="mt-4 space-y-5 text-xs">
+                  {/* Completion Banner */}
+                  <div className="rounded-xl border border-stone-200 bg-stone-50 p-3.5 dark:border-stone-800 dark:bg-[#0E1712]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold text-stone-800 dark:text-stone-100">
+                        Progres Pengisian Data & Berkas Pasca-Verifikasi
+                      </span>
+                      <span className="font-mono-tabular font-bold text-emerald-700 dark:text-emerald-400">
+                        {summary.percentage}%
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-stone-800">
+                      <div
+                        className="h-full rounded-full bg-emerald-700 transition-all dark:bg-emerald-500"
+                        style={{ width: `${summary.percentage}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-[11px] text-stone-500 sm:grid-cols-4">
+                      <span>Profil Siswa: {summary.studentDone ? 'Lengkap' : 'Belum Lengkap'}</span>
+                      <span>Data Orang Tua: {summary.parentDone ? 'Lengkap' : 'Belum Lengkap'}</span>
+                      <span>Data Kesehatan: {summary.healthDone ? 'Lengkap' : 'Belum Lengkap'}</span>
+                      <span>
+                        Berkas Wajib: {summary.uploadedRequiredDocsCount}/{summary.totalRequiredDocsCount}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Basic Info */}
+                  <div className="grid grid-cols-1 gap-3 rounded-xl border border-stone-200 p-4 sm:grid-cols-2 dark:border-stone-800">
+                    <div><span className="text-stone-500">Nama Siswa</span><p className="text-sm font-semibold">{detailTarget.student_name}</p></div>
+                    <div><span className="text-stone-500">TTL / Umur</span><p className="text-sm font-semibold">{detailTarget.birth_place}, {detailTarget.birth_date} ({detailTarget.age_label})</p></div>
+                    <div><span className="text-stone-500">Unit & Jenjang</span><p className="text-sm font-semibold">{detailTarget.unit} · {detailTarget.education_levels.join(', ')}</p></div>
+                    <div><span className="text-stone-500">Jalur & Kontak Prosedur</span><p className="text-sm font-semibold">{detailTarget.registration_path} · {detailTarget.procedure_contact}</p></div>
+                    <div className="sm:col-span-2"><span className="text-stone-500">Alamat</span><p className="font-semibold">{detailTarget.student_address}</p></div>
+                    <div><span className="text-stone-500">Ayah</span><p className="font-semibold">{detailTarget.parent_profile?.father_name || '—'} ({detailTarget.parent_profile?.father_phone || '—'})</p></div>
+                    <div><span className="text-stone-500">Ibu</span><p className="font-semibold">{detailTarget.parent_profile?.mother_name || '—'} ({detailTarget.parent_profile?.mother_phone || '—'})</p></div>
+                    <div className="sm:col-span-2"><span className="text-stone-500">Sumber Informasi</span><p className="font-semibold">{detailTarget.information_sources.join(', ')} {detailTarget.other_information_source ? `(${detailTarget.other_information_source})` : ''}</p></div>
+                  </div>
+
+                  {/* Extended Student Profile */}
+                  <div className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h4 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                      <FileText className="h-3.5 w-3.5" />
+                      <span>Profil Lengkap Siswa</span>
+                    </h4>
+                    {!se ? (
+                      <p className="text-stone-500">Orang tua belum mengisi profil lengkap siswa.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <div><span className="text-stone-500">NIK Siswa</span><p className="font-mono-tabular font-semibold">{se.nik || '—'}</p></div>
+                        <div><span className="text-stone-500">Nomor KK</span><p className="font-mono-tabular font-semibold">{se.family_card_number || '—'}</p></div>
+                        <div><span className="text-stone-500">No. Akta Lahir</span><p className="font-semibold">{se.birth_certificate_number || '—'}</p></div>
+                        <div><span className="text-stone-500">Anak ke / Saudara</span><p className="font-semibold">{se.child_order ?? '—'} dari {se.siblings_total ?? '—'} bersaudara</p></div>
+                        <div><span className="text-stone-500">Agama / Kewarganegaraan</span><p className="font-semibold">{se.religion || '—'} · {se.citizenship || '—'}</p></div>
+                        <div><span className="text-stone-500">Bahasa Sehari-hari</span><p className="font-semibold">{se.daily_language || '—'}</p></div>
+                        <div><span className="text-stone-500">Tinggal Bersama</span><p className="font-semibold">{se.living_with || '—'}</p></div>
+                        <div><span className="text-stone-500">Transportasi / Jarak</span><p className="font-semibold">{se.transportation || '—'}{se.distance_km ? ` · ${se.distance_km}` : ''}{se.travel_time_minutes ? ` (${se.travel_time_minutes})` : ''}</p></div>
+                        <div><span className="text-stone-500">Hobi & Cita-cita</span><p className="font-semibold">{[se.hobbies, se.aspirations].filter(Boolean).join(' · ') || '—'}</p></div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Extended Parent Profile */}
+                  <div className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h4 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                      <Users className="h-3.5 w-3.5" />
+                      <span>Data Lengkap Orang Tua & Kontak Darurat</span>
+                    </h4>
+                    {!pe ? (
+                      <p className="text-stone-500">Orang tua belum mengisi data lengkap orang tua.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                        <div className="rounded-lg bg-stone-50 p-3 dark:bg-[#0E1712]">
+                          <p className="mb-1.5 font-bold text-stone-800 dark:text-stone-200">Data Ayah</p>
+                          <p>NIK: <span className="font-mono-tabular font-semibold">{pe.father_nik || '—'}</span></p>
+                          <p>TTL: <span className="font-semibold">{pe.father_birth_place || '—'}, {pe.father_birth_date || '—'}</span></p>
+                          <p>Pendidikan: <span className="font-semibold">{pe.father_education || '—'}</span></p>
+                          <p>Pekerjaan: <span className="font-semibold">{pe.father_occupation || '—'} ({pe.father_workplace || '—'})</span></p>
+                          <p>Penghasilan: <span className="font-semibold">{pe.father_income || '—'}</span></p>
+                        </div>
+                        <div className="rounded-lg bg-stone-50 p-3 dark:bg-[#0E1712]">
+                          <p className="mb-1.5 font-bold text-stone-800 dark:text-stone-200">Data Ibu</p>
+                          <p>NIK: <span className="font-mono-tabular font-semibold">{pe.mother_nik || '—'}</span></p>
+                          <p>TTL: <span className="font-semibold">{pe.mother_birth_place || '—'}, {pe.mother_birth_date || '—'}</span></p>
+                          <p>Pendidikan: <span className="font-semibold">{pe.mother_education || '—'}</span></p>
+                          <p>Pekerjaan: <span className="font-semibold">{pe.mother_occupation || '—'} ({pe.mother_workplace || '—'})</span></p>
+                          <p>Penghasilan: <span className="font-semibold">{pe.mother_income || '—'}</span></p>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <span className="text-stone-500">Alamat Rumah Lengkap: </span>
+                          <span className="font-semibold">{detailTarget.parent_profile?.address || detailTarget.student_address}</span>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <span className="text-stone-500">Kontak Darurat: </span>
+                          <span className="font-semibold">
+                            {pe.emergency_contact_name || '—'} ({pe.emergency_contact_relation || '—'}) —{' '}
+                            {pe.emergency_contact_phone || '—'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Health Profile */}
+                  <div className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h4 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                      <HeartPulse className="h-3.5 w-3.5" />
+                      <span>Data Kesehatan Siswa</span>
+                    </h4>
+                    {!hp ? (
+                      <p className="text-stone-500">Orang tua belum mengisi data kesehatan siswa.</p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <div><span className="text-stone-500">Gol. Darah / Rhesus</span><p className="font-semibold">{hp.blood_type || '—'} ({hp.rhesus || '—'})</p></div>
+                        <div><span className="text-stone-500">Tinggi / Berat / Lingkar Kepala</span><p className="font-mono-tabular font-semibold">{hp.height_cm ?? '—'} cm / {hp.weight_kg ?? '—'} kg / {hp.head_circumference_cm ?? '—'} cm</p></div>
+                        <div><span className="text-stone-500">Penglihatan / Pendengaran</span><p className="font-semibold">{hp.vision_condition || '—'} · {hp.hearing_condition || '—'}</p></div>
+                        <div><span className="text-stone-500">Status Imunisasi</span><p className="font-semibold">{[hp.immunization_status, hp.immunization_notes].filter(Boolean).join(' · ') || '—'}</p></div>
+                        <div><span className="text-stone-500">Alergi</span><p className="font-semibold">{hp.allergies || 'Tidak ada'}</p></div>
+                        <div><span className="text-stone-500">Riwayat Kesehatan</span><p className="font-semibold">{hp.medical_history || 'Tidak ada'}</p></div>
+                        <div><span className="text-stone-500">Obat Rutin / Pantangan</span><p className="font-semibold">{[hp.routine_medication, hp.dietary_restrictions].filter(Boolean).join(' · ') || 'Tidak ada'}</p></div>
+                        <div><span className="text-stone-500">Klinik / Dokter & Asuransi</span><p className="font-semibold">{hp.preferred_clinic_or_doctor || '—'} · {hp.health_insurance_number || '—'}</p></div>
+                        <div><span className="text-stone-500">Catatan Medis Khusus</span><p className="font-semibold">{hp.special_medical_notes || '—'}</p></div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Uploaded Documents */}
+                  <div className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
+                    <h4 className="mb-3 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-emerald-800 dark:text-emerald-400">
+                      <Paperclip className="h-3.5 w-3.5" />
+                      <span>Dokumen Persyaratan & Pendukung</span>
+                    </h4>
+                    <div className="space-y-2">
+                      {STANDARD_DOCUMENT_SLOTS.map((slot) => {
+                        const doc = docs.find((d) => d.doc_type === slot.type);
+                        return (
+                          <div
+                            key={slot.type}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-100 bg-stone-50 px-3 py-2 dark:border-stone-800 dark:bg-[#0E1712]"
+                          >
+                            <div>
+                              <p className="font-semibold text-stone-800 dark:text-stone-200">
+                                {slot.label}
+                              </p>
+                              <p className="text-[11px] text-stone-500">
+                                {doc ? doc.file_name : 'Belum diunggah oleh orang tua'}
+                              </p>
+                            </div>
+                            {doc ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setProofModal({
+                                    open: true,
+                                    filePath: doc.file_path,
+                                    fileName: doc.file_name,
+                                    fileMime: doc.file_mime,
+                                    title: `${doc.doc_label} — ${detailTarget.student_name}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-[#131F18] dark:text-emerald-300"
+                              >
+                                <Eye className="h-3.5 w-3.5" />
+                                <span>Lihat File</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                                Belum diunggah
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {extraDocs.map((doc) => (
+                        <div
+                          key={doc.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-100 bg-stone-50 px-3 py-2 dark:border-stone-800 dark:bg-[#0E1712]"
+                        >
+                          <div>
+                            <p className="font-semibold text-stone-800 dark:text-stone-200">
+                              {doc.doc_label} (Pendukung)
+                            </p>
+                            <p className="text-[11px] text-stone-500">{doc.file_name}</p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProofModal({
+                                open: true,
+                                filePath: doc.file_path,
+                                fileName: doc.file_name,
+                                fileMime: doc.file_mime,
+                                title: `${doc.doc_label} — ${detailTarget.student_name}`,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50 dark:border-emerald-800 dark:bg-[#131F18] dark:text-emerald-300"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>Lihat File</span>
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-stone-200 pt-4 dark:border-stone-800">
+              {!isRegistrationVerified(detailTarget) && (
+                <button
+                  type="button"
+                  disabled={verifyingRowId === detailTarget.id}
+                  onClick={() => handleVerifyFromList(detailTarget)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60"
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  <span>
+                    {verifyingRowId === detailTarget.id
+                      ? 'Memverifikasi...'
+                      : 'Verifikasi Pendaftaran'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setPdfModal({ open: true, mode: 'form', reg: detailTarget })}
@@ -1514,6 +1869,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
         filePath={proofModal.filePath}
         fileName={proofModal.fileName}
         fileMime={proofModal.fileMime}
+        title={proofModal.title || undefined}
         token={token}
         onClose={() => setProofModal((p) => ({ ...p, open: false }))}
       />

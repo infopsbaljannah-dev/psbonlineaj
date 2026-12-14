@@ -47,21 +47,56 @@ export function setRuntimeSupabasePublicConfig(cfg: RuntimePublicCfg | null): vo
 }
 
 const runtimeCfg = readRuntimePublicConfig();
-const activeUrl = envSupabaseUrl || (runtimeCfg?.enabled ? runtimeCfg.url : '');
-const activeAnonKey = envSupabaseAnonKey || (runtimeCfg?.enabled ? runtimeCfg.anonKey : '');
+let activeUrl = envSupabaseUrl || (runtimeCfg?.enabled ? runtimeCfg.url : '');
+let activeAnonKey = envSupabaseAnonKey || (runtimeCfg?.enabled ? runtimeCfg.anonKey : '');
 
 export const isEnvSupabaseConfigured = Boolean(envSupabaseUrl && envSupabaseAnonKey);
-export const isSupabaseConfigured = Boolean(activeUrl && activeAnonKey);
+export let isSupabaseConfigured = Boolean(activeUrl && activeAnonKey);
 
-export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(activeUrl, activeAnonKey, {
-      auth: {
-        persistSession: true,
-        autoRefreshToken: true,
-        detectSessionInUrl: true,
-      },
-    })
+function buildClient(url: string, anonKey: string): SupabaseClient {
+  return createClient(url, anonKey, {
+    auth: {
+      persistSession: true,
+      autoRefreshToken: true,
+      detectSessionInUrl: true,
+    },
+  });
+}
+
+export let supabase: SupabaseClient | null = isSupabaseConfigured
+  ? buildClient(activeUrl, activeAnonKey)
   : null;
+
+export async function initRuntimeSupabaseConfig(): Promise<void> {
+  if (isEnvSupabaseConfigured || typeof window === 'undefined') return;
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 1800);
+    const res = await fetch('/api/public/supabase-runtime', { signal: controller.signal });
+    clearTimeout(timeout);
+    if (!res.ok) return;
+    const data = (await res.json()) as { enabled?: boolean; url?: string; anonKey?: string };
+    if (data.enabled && data.url && data.anonKey) {
+      const nextUrl = data.url.trim();
+      const nextKey = data.anonKey.trim();
+      setRuntimeSupabasePublicConfig({ url: nextUrl, anonKey: nextKey, enabled: true });
+      if (!supabase || activeUrl !== nextUrl || activeAnonKey !== nextKey) {
+        activeUrl = nextUrl;
+        activeAnonKey = nextKey;
+        isSupabaseConfigured = true;
+        supabase = buildClient(activeUrl, activeAnonKey);
+      }
+    } else if (readRuntimePublicConfig()) {
+      setRuntimeSupabasePublicConfig(null);
+      activeUrl = '';
+      activeAnonKey = '';
+      isSupabaseConfigured = false;
+      supabase = null;
+    }
+  } catch {
+    // Non-fatal fallback to standalone server mode
+  }
+}
 
 export interface SupabaseTableDiagnostic {
   table: string;

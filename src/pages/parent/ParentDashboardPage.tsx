@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Bell,
+  ClipboardList,
   Edit3,
   Eye,
   FileCheck2,
@@ -21,6 +22,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from '../../components/BrandLogo';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { ParentDossierPanel } from '../../components/ParentDossierPanel';
 import { PdfReceiptModal } from '../../components/PdfReceiptModal';
 import { ProofPreviewModal } from '../../components/ProofPreviewModal';
 import {
@@ -33,13 +35,15 @@ import { useToast } from '../../contexts/ToastContext';
 import { psbService } from '../../services/psbService';
 import type { Announcement, RegistrationRecord } from '../../types/psb';
 import {
+  computeDossierCompletion,
   formatCurrencyIDR,
+  isRegistrationVerified,
   validateIndonesianPhone,
   validatePassword,
   validateUploadFile,
 } from '../../utils/psbLogic';
 
-type ParentTab = 'beranda' | 'akun' | 'f1';
+type ParentTab = 'beranda' | 'kelengkapan' | 'akun' | 'f1';
 
 interface ParentDashboardPageProps {
   onNavigate: (path: string) => void;
@@ -93,6 +97,7 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
     filePath: string | null;
     fileName: string | null;
     fileMime: string | null;
+    title?: string;
   }>({ open: false, filePath: null, fileName: null, fileMime: null });
 
   const [reuploadingId, setReuploadingId] = useState<string | null>(null);
@@ -249,8 +254,9 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
 
   const navItems: Array<{ id: ParentTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'beranda', label: 'Beranda', icon: Home },
-    { id: 'akun', label: 'Info Akun', icon: User },
+    { id: 'kelengkapan', label: 'Lengkapi Data & Berkas', icon: ClipboardList },
     { id: 'f1', label: 'F1 Pendaftaran', icon: FileCheck2 },
+    { id: 'akun', label: 'Info Akun', icon: User },
   ];
 
   const parentGreeting = parentProfile
@@ -360,6 +366,8 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
             <h1 className="text-base font-bold text-stone-900 dark:text-stone-100">
               {activeTab === 'beranda'
                 ? 'Beranda Orang Tua'
+                : activeTab === 'kelengkapan'
+                ? 'Kelengkapan Data & Dokumen Siswa'
                 : activeTab === 'akun'
                 ? 'Informasi Akun'
                 : 'F1 Pendaftaran Siswa'}
@@ -428,60 +436,90 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
                     </div>
                   ) : (
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                      {registrations.map((reg) => (
-                        <div
-                          key={reg.id}
-                          className="rounded-2xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-[#121D17]"
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <div>
-                              <p className="font-mono-tabular text-xs font-semibold text-emerald-800 dark:text-emerald-400">
-                                {reg.registration_number}
-                              </p>
-                              <h3 className="mt-1 text-lg font-bold text-stone-950 dark:text-stone-50">
-                                {reg.student_name}
-                              </h3>
-                              <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
-                                {reg.unit} · {reg.education_levels.join(', ')} · {reg.registration_path}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="mt-4 grid grid-cols-2 gap-3 border-t border-stone-100 pt-4 text-xs dark:border-stone-800">
-                            <div>
-                              <span className="text-stone-500">Status Pendaftaran</span>
-                              <div className="mt-1">
-                                <RegistrationStatusIndicator status={reg.registration_status} />
+                      {registrations.map((reg) => {
+                        const verified = isRegistrationVerified(reg);
+                        const completion = computeDossierCompletion(reg, parentProfile);
+                        return (
+                          <div
+                            key={reg.id}
+                            className="rounded-2xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-[#121D17]"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <p className="font-mono-tabular text-xs font-semibold text-emerald-800 dark:text-emerald-400">
+                                  {reg.registration_number}
+                                </p>
+                                <h3 className="mt-1 text-lg font-bold text-stone-950 dark:text-stone-50">
+                                  {reg.student_name}
+                                </h3>
+                                <p className="mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+                                  {reg.unit} · {reg.education_levels.join(', ')} · {reg.registration_path}
+                                </p>
                               </div>
                             </div>
-                            <div>
-                              <span className="text-stone-500">Status Pembayaran</span>
-                              <div className="mt-1">
-                                <PaymentStatusIndicator
-                                  status={reg.payment?.payment_status || 'unpaid'}
-                                />
+
+                            <div className="mt-4 grid grid-cols-2 gap-3 border-t border-stone-100 pt-4 text-xs dark:border-stone-800">
+                              <div>
+                                <span className="text-stone-500">Status Pendaftaran</span>
+                                <div className="mt-1">
+                                  <RegistrationStatusIndicator status={reg.registration_status} />
+                                </div>
+                              </div>
+                              <div>
+                                <span className="text-stone-500">Status Pembayaran</span>
+                                <div className="mt-1">
+                                  <PaymentStatusIndicator
+                                    status={reg.payment?.payment_status || 'unpaid'}
+                                  />
+                                </div>
                               </div>
                             </div>
-                          </div>
 
-                          <div className="mt-4 flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('f1')}
-                              className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
-                            >
-                              Kelola di F1 Pendaftaran
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPdfModal({ open: true, mode: 'receipt', reg })}
-                              className="rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
-                            >
-                              Cetak Nota
-                            </button>
+                            {verified && (
+                              <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/60 p-3 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                                <div className="flex items-center justify-between font-semibold text-emerald-900 dark:text-emerald-300">
+                                  <span>Kelengkapan Profil, Kesehatan & Berkas</span>
+                                  <span className="font-mono-tabular">{completion.percentage}%</span>
+                                </div>
+                                <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-emerald-100 dark:bg-emerald-950">
+                                  <div
+                                    className="h-full rounded-full bg-emerald-700 dark:bg-emerald-500"
+                                    style={{ width: `${completion.percentage}%` }}
+                                  />
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="mt-4 flex flex-wrap gap-2">
+                              {verified && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('kelengkapan')}
+                                  className="rounded-lg bg-emerald-800 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700"
+                                >
+                                  {completion.percentage === 100
+                                    ? 'Lihat Data & Berkas Lengkap'
+                                    : 'Lengkapi Data & Berkas'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('f1')}
+                                className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                              >
+                                Kelola di F1
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPdfModal({ open: true, mode: 'receipt', reg })}
+                                className="rounded-lg border border-stone-300 px-3 py-1.5 text-xs font-semibold text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800"
+                              >
+                                Cetak Nota
+                              </button>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
 
@@ -507,6 +545,32 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* TAB: LENGKAPI DATA & BERKAS PASCA-VERIFIKASI */}
+              {activeTab === 'kelengkapan' && (
+                <ParentDossierPanel
+                  registrations={registrations}
+                  parentProfile={parentProfile}
+                  token={token}
+                  onRegistrationUpdated={(updatedReg, updatedParent) => {
+                    setRegistrations((prev) =>
+                      prev.map((r) => (r.id === updatedReg.id ? updatedReg : r))
+                    );
+                    if (updatedParent) {
+                      setParentProfile(updatedParent);
+                    }
+                  }}
+                  onPreviewDocument={(doc) =>
+                    setProofModal({
+                      open: true,
+                      filePath: doc.filePath,
+                      fileName: doc.fileName,
+                      fileMime: doc.fileMime,
+                      title: doc.title,
+                    })
+                  }
+                />
               )}
 
               {/* TAB B: INFO AKUN */}
@@ -1003,6 +1067,7 @@ export function ParentDashboardPage({ onNavigate }: ParentDashboardPageProps) {
         fileName={proofModal.fileName}
         fileMime={proofModal.fileMime}
         token={token}
+        title={proofModal.title}
         onClose={() => setProofModal((p) => ({ ...p, open: false }))}
       />
 

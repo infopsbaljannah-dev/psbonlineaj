@@ -21,6 +21,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import initialSchemaSql from '../../supabase/migrations/001_initial_schema.sql?raw';
+import dossierMigrationSql from '../../supabase/migrations/002_post_verification_dossier.sql?raw';
 import seedSql from '../../supabase/seed.sql?raw';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -81,6 +82,12 @@ const SQL_TEMPLATES: Array<{
     label: 'Migrasi: Skema Lengkap, RLS, RPC & Storage (001_initial_schema.sql)',
     category: 'Migrasi Supabase',
     sql: initialSchemaSql,
+  },
+  {
+    id: 'mig-dossier-002',
+    label: 'Migrasi 002: Kelengkapan Data Siswa, Kesehatan, Dokumen & Login (002_post_verification_dossier.sql)',
+    category: 'Migrasi Supabase',
+    sql: dossierMigrationSql,
   },
   {
     id: 'mig-seed',
