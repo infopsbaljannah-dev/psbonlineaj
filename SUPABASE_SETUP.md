@@ -105,14 +105,31 @@ Policy pada `storage.objects` memastikan:
 2. Untuk produksi, aktifkan **Confirm email** dan atur template email di **Authentication** → **Email Templates** (sesuaikan nama pengirim menjadi *Panitia PSB Sekolah IAS Al-Jannah*).
 3. Untuk pengujian cepat internal, Anda dapat menonaktifkan sementara **Confirm email** agar orang tua langsung login setelah menyelesaikan Step 1–5.
 
-## 14. Cara Membuat Akun Administrator Pertama Secara Aman
-Akun administrator **tidak pernah** dapat didaftarkan melalui halaman pendaftaran publik. Untuk menetapkan administrator pertama:
-1. Daftarkan akun email admin melalui **Authentication** → **Users** → **Add user** (klik **Create new user**) di Dashboard Supabase.
-2. Buka **SQL Editor** dan jalankan query berikut (ganti email sesuai akun admin resmi):
+## 14. Cara Membuat Akun Administrator Secara Aman
+Akun administrator **tidak pernah** dapat didaftarkan melalui halaman pendaftaran publik. Untuk menetapkan akun administrator (`admin psb aj` dan `admin1 psb`):
+1. Daftarkan akun email admin melalui **Authentication** → **Users** → **Add user** (klik **Create new user**) di Dashboard Supabase:
+   - Admin 1: `infopsbaljannah@gmail.com` (username `admin psb aj`)
+   - Admin 2: `admin1psb@ias-aljannah.sch.id` (username `admin1 psb`)
+2. Buka **SQL Editor** dan jalankan query berikut:
    ```sql
-   update public.profiles
-   set role = 'admin', username = 'admin psb aj'
-   where lower(email) = lower('infopsbaljannah@gmail.com');
+   insert into public.profiles (id, email, username, role, is_active)
+   select
+     u.id,
+     lower(u.email),
+     case
+       when lower(u.email) = lower('infopsbaljannah@gmail.com') then 'admin psb aj'
+       when lower(u.email) = lower('admin1psb@ias-aljannah.sch.id') then 'admin1 psb'
+       else split_part(u.email, '@', 1)
+     end,
+     'admin',
+     true
+   from auth.users u
+   where lower(u.email) in (
+     lower('infopsbaljannah@gmail.com'),
+     lower('admin1psb@ias-aljannah.sch.id')
+   )
+   on conflict (id) do update
+   set role = 'admin', username = excluded.username, is_active = true;
    ```
 3. Verifikasi bahwa role sudah berubah menjadi `admin`:
    ```sql
@@ -165,6 +182,7 @@ Anda dapat men-deploy ke **Vercel**, **Netlify**, atau **Cloud Run / VPS Node.js
 | Gejala Error | Penyebab Umum | Solusi |
 |---|---|---|
 | `permission denied for table school_settings` | Role `anon` / `authenticated` belum diberi hak `GRANT USAGE` & `GRANT SELECT` sebelum RLS dievaluasi | Jalankan blok `grant usage on schema public` & `grant select on public.school_settings ...` pada `001_initial_schema.sql` (atau template Fix di Admin → Database Supabase → SQL Editor) |
+| `Cannot coerce the result to a single JSON object` | Tabel `school_settings` masih kosong (belum menjalankan `seed.sql`), atau akun di `auth.users` belum memiliki baris di `public.profiles` | Jalankan `seed.sql` serta blok backfill `insert into public.profiles ... from auth.users` di SQL Editor Supabase; aplikasi juga kini memakai `.maybeSingle()` |
 | `Invalid login credentials` | Email belum dikonfirmasi atau password salah | Cek **Authentication → Users** dan pastikan email sudah confirmed atau reset password |
 | `new row violates row-level security policy` | Policy RLS belum dijalankan atau `role` belum diset `admin` | Jalankan ulang bagian policy di `001_initial_schema.sql` dan pastikan `profiles.role = 'admin'` |
 | Gagal upload bukti pembayaran (`403` / `413`) | Ukuran file > 5 MB, format bukan JPG/PNG/PDF, atau path tidak diawali `auth.uid()` | Pastikan file <= 5 MB, format valid, dan user sudah terautentikasi |

@@ -118,6 +118,45 @@ async function apiRequest<T>(
   return data as T;
 }
 
+function createDefaultSchoolSettings(): SchoolSettings {
+  return {
+    id: '',
+    academic_year: '2026/2027',
+    registration_open: true,
+    registration_start: '2026-09-01',
+    registration_end: '2027-06-30',
+    available_paths: [
+      'Beasiswa Prestasi',
+      'Early Bird',
+      'Pindahan',
+      'Gelombang 1',
+      'Gelombang 2',
+    ],
+    pra_dasar_multi_fee_rule: 'highest',
+    bank_name: 'BSI (Bank Syariah Indonesia)',
+    account_number: '7325237621',
+    account_holder: 'Yayasan Masdalifah',
+    unit_levels: {
+      'Pra Dasar': ['Toddler', 'Playgroup', 'TK A', 'TK B', 'Inklusi'],
+      SD: ['Kelas 1', 'Kelas 2', 'Kelas 3', 'Kelas 4', 'Kelas 5', 'Kelas 6'],
+      SMP: ['Kelas 7', 'Kelas 8', 'Kelas 9'],
+      SMA: ['Kelas 10', 'Kelas 11', 'Kelas 12'],
+    },
+    updated_at: new Date().toISOString(),
+  };
+}
+
+function formatSupabaseReadableError(err: { code?: string; message?: string } | null | undefined, fallback: string): string {
+  const msg = err?.message || '';
+  if (err?.code === '42501' || msg.toLowerCase().includes('permission denied')) {
+    return `Izin akses database Supabase belum aktif (${msg || 'permission denied'}). Jalankan skrip GRANT & RLS di Supabase Dashboard → SQL Editor.`;
+  }
+  if (err?.code === 'PGRST116' || msg.toLowerCase().includes('cannot coerce the result to a single json object')) {
+    return 'Data yang diminta belum tersedia atau lebih dari satu baris di Supabase. Pastikan tabel awal (seed.sql) dan profil pengguna sudah terisi.';
+  }
+  return msg || fallback;
+}
+
 export const psbService = {
   isSupabaseMode(): boolean {
     return isSupabaseConfigured && supabase !== null;
@@ -127,26 +166,40 @@ export const psbService = {
     if (supabase) {
       const [{ data: settingsRow, error: sErr }, { data: fees }, { data: announcements }] =
         await Promise.all([
-          supabase.from('school_settings').select('*').order('created_at', { ascending: false }).limit(1).single(),
+          supabase.from('school_settings').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
           supabase.from('registration_fees').select('*'),
           supabase.from('announcements').select('*').eq('is_active', true).order('created_at', { ascending: false }),
         ]);
-      if (sErr || !settingsRow) {
-        const msg = sErr?.message || '';
-        if (sErr?.code === '42501' || msg.toLowerCase().includes('permission denied')) {
+      if (sErr) {
+        const msg = sErr.message || '';
+        if (sErr.code === '42501' || msg.toLowerCase().includes('permission denied')) {
           throw new Error(
             'Peringatan Supabase: permission denied for table school_settings. Jalankan perintah GRANT USAGE & GRANT SELECT di Supabase Dashboard → SQL Editor.'
           );
         }
-        throw new Error(msg || 'Gagal memuat pengaturan PSB dari Supabase.');
+        throw new Error(formatSupabaseReadableError(sErr, 'Gagal memuat pengaturan PSB dari Supabase.'));
       }
-      const settings = settingsRow as SchoolSettings;
+      const settings = (settingsRow as SchoolSettings | null) || createDefaultSchoolSettings();
       const { data: quotaRows, error: qErr } = await supabase.rpc('get_public_quota_stats', {
         target_academic_year: settings.academic_year,
       });
-      if (qErr) throw new Error(qErr.message);
+      if (qErr) {
+        throw new Error(formatSupabaseReadableError(qErr, 'Gagal memuat statistik kuota PSB dari Supabase.'));
+      }
 
-      const quotas = (quotaRows || []) as PublicQuotaStat[];
+      const rawQuotas = (quotaRows || []) as PublicQuotaStat[];
+      const defaultUnits: Array<PublicQuotaStat['unit']> = ['Pra Dasar', 'SD', 'SMP', 'SMA'];
+      const quotas: PublicQuotaStat[] =
+        rawQuotas.length > 0
+          ? rawQuotas
+          : defaultUnits.map((unit) => ({
+              unit,
+              quota: unit === 'Pra Dasar' ? 60 : unit === 'SD' ? 112 : 96,
+              verified_count: 0,
+              total_submitted_count: 0,
+              remaining_quota: unit === 'Pra Dasar' ? 60 : unit === 'SD' ? 112 : 96,
+            }));
+
       return {
         settings,
         quotas,
@@ -162,7 +215,16 @@ export const psbService = {
 
   async checkAvailability(email: string, username: string): Promise<{ emailTaken: boolean; usernameTaken: boolean }> {
     if (supabase) {
-      // In Supabase mode, uniqueness is enforced cleanly on Auth signUp + profiles unique constraint
+      const { data, error } = await supabase.rpc('check_registration_availability', {
+        check_email: email,
+        check_username: username,
+      });
+      if (!error && data && typeof data === 'object') {
+        return {
+          emailTaken: Boolean((data as Record<string, unknown>).emailTaken),
+          usernameTaken: Boolean((data as Record<string, unknown>).usernameTaken),
+        };
+      }
       return { emailTaken: false, usernameTaken: false };
     }
     return apiRequest('/api/auth/check-availability', {
@@ -226,14 +288,55 @@ export const psbService = {
         throw new Error('Email/username atau password salah.');
       }
 
-      const { data: profile, error: profErr } = await supabase
+      const { data: initialProfile, error: profErr } = await supabase
         .from('profiles')
         .select('*')
         .eq('id', authData.user.id)
-        .single();
-      if (profErr || !profile) {
-        throw new Error('Profil pengguna tidak ditemukan.');
+        .maybeSingle();
+
+      if (profErr) {
+        throw new Error(formatSupabaseReadableError(profErr, 'Gagal membaca profil pengguna dari Supabase.'));
       }
+
+      let profile = initialProfile as UserProfile | null;
+
+      // Jika user dibuat langsung di Authentication -> Users sebelum trigger/backfill berjalan
+      if (!profile) {
+        if (expectedRole === 'admin') {
+          await supabase.auth.signOut();
+          throw new Error(
+            'Akun berhasil diverifikasi, tetapi baris profil admin belum ada di tabel public.profiles. Jalankan SQL "Migrasi: Tetapkan Administrator" di SQL Editor Supabase.'
+          );
+        }
+        const fallbackUsername = String(
+          authData.user.user_metadata?.username ||
+            `${(authData.user.email || emailToUse).split('@')[0]}_${authData.user.id.slice(0, 6)}`
+        );
+        const { data: insertedProfile } = await supabase
+          .from('profiles')
+          .upsert(
+            {
+              id: authData.user.id,
+              email: (authData.user.email || emailToUse).toLowerCase(),
+              username: fallbackUsername,
+              role: 'parent',
+              is_active: true,
+            },
+            { onConflict: 'id' }
+          )
+          .select('*')
+          .maybeSingle();
+
+        profile = (insertedProfile as UserProfile | null) || {
+          id: authData.user.id,
+          email: (authData.user.email || emailToUse).toLowerCase(),
+          username: fallbackUsername,
+          role: 'parent',
+          is_active: true,
+          created_at: new Date().toISOString(),
+        };
+      }
+
       if (!profile.is_active) {
         await supabase.auth.signOut();
         throw new Error('Akun Anda sedang dinonaktifkan oleh administrator.');
@@ -255,7 +358,7 @@ export const psbService = {
 
       return {
         token: authData.session.access_token,
-        user: profile as UserProfile,
+        user: profile,
         parentProfile: (parentProfile as ParentProfile) || null,
       };
     }
@@ -367,17 +470,28 @@ export const psbService = {
 
       if (!activeSessionToken) {
         const { data: signUpData, error: signUpErr } = await supabase.auth.signUp({
-          email: payload.email,
+          email: payload.email.trim(),
           password: payload.password || '',
           options: {
-            data: { username: payload.username },
+            data: { username: payload.username.trim() },
           },
         });
         if (signUpErr || !signUpData.user) {
-          throw new Error(signUpErr?.message || 'Gagal membuat akun orang tua.');
+          const msg = signUpErr?.message || '';
+          if (msg.toLowerCase().includes('already registered')) {
+            throw new Error(
+              'Email ini sudah terdaftar di Supabase. Silakan masuk (Login Orang Tua) terlebih dahulu lalu lanjutkan pendaftaran.'
+            );
+          }
+          throw new Error(formatSupabaseReadableError(signUpErr, 'Gagal membuat akun orang tua di Supabase.'));
         }
         userId = signUpData.user.id;
         activeSessionToken = signUpData.session?.access_token || '';
+        if (!activeSessionToken) {
+          throw new Error(
+            'Akun berhasil dibuat, namun Supabase Auth masih mewajibkan konfirmasi email. Nonaktifkan opsi "Confirm email" di Supabase Dashboard → Authentication → Providers → Email agar pendaftaran tersimpan langsung.'
+          );
+        }
       } else {
         const { data: uData } = await supabase.auth.getUser();
         userId = uData.user?.id;
@@ -387,7 +501,7 @@ export const psbService = {
       let proofName = payload.proof_file_name || null;
       let proofMime = payload.proof_file_mime || null;
 
-      if (pendingFile && userId) {
+      if (pendingFile && userId && !proofPath) {
         const uploaded = await this.uploadPaymentProof(pendingFile, activeSessionToken);
         proofPath = uploaded.filePath;
         proofName = uploaded.fileName;
@@ -418,21 +532,38 @@ export const psbService = {
         },
       });
       if (rpcErr || !rpcRes) {
-        throw new Error(rpcErr?.message || 'Gagal menyimpan data pendaftaran.');
+        throw new Error(formatSupabaseReadableError(rpcErr, 'Gagal menyimpan data pendaftaran ke Supabase.'));
       }
 
       const list = await this.getParentRegistrations(activeSessionToken || '');
       const created = list.find((r) => r.id === rpcRes.registration_id) || list[0];
-      const { data: profile } = await supabase.from('profiles').select('*').eq('id', userId).single();
+      if (!created) {
+        throw new Error('Pendaftaran berhasil dikirim, namun gagal memuat ulang ringkasan data. Silakan cek Dashboard Orang Tua.');
+      }
+
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
       const { data: parentProfile } = await supabase
         .from('parent_profiles')
         .select('*')
         .eq('user_id', userId)
         .maybeSingle();
 
+      const resolvedUser: UserProfile = (profile as UserProfile | null) || {
+        id: userId || '',
+        email: payload.email.trim().toLowerCase(),
+        username: payload.username.trim(),
+        role: 'parent',
+        is_active: true,
+        created_at: new Date().toISOString(),
+      };
+
       return {
         token: activeSessionToken || '',
-        user: profile as UserProfile,
+        user: resolvedUser,
         parentProfile: (parentProfile as ParentProfile) || null,
         registration: created,
       };
@@ -486,13 +617,16 @@ export const psbService = {
     if (supabase) {
       const { data: userRes } = await supabase.auth.getUser();
       const userId = userRes.user?.id;
+      if (!userId) {
+        throw new Error('Sesi orang tua tidak ditemukan. Silakan login kembali.');
+      }
       const { data, error } = await supabase
         .from('parent_profiles')
-        .update(payload)
-        .eq('user_id', userId)
+        .upsert({ user_id: userId, ...payload }, { onConflict: 'user_id' })
         .select('*')
-        .single();
-      if (error) throw new Error(error.message);
+        .maybeSingle();
+      if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal memperbarui profil orang tua.'));
+      if (!data) throw new Error('Data profil orang tua gagal disimpan ke Supabase.');
       return data as ParentProfile;
     }
 
@@ -515,9 +649,13 @@ export const psbService = {
         .update(payload)
         .eq('id', registrationId)
         .select('*, parent_profile:parent_profiles(*), payment:payments(*)')
-        .single();
-      if (error) throw new Error(error.message);
-      return data as RegistrationRecord;
+        .maybeSingle();
+      if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal memperbarui data pendaftaran.'));
+      if (!data) throw new Error('Data pendaftaran tidak ditemukan atau sudah dikunci oleh administrator.');
+      return {
+        ...data,
+        payment: Array.isArray(data.payment) ? data.payment[0] : data.payment,
+      } as RegistrationRecord;
     }
 
     const res = await apiRequest<{ registration: RegistrationRecord }>(
@@ -542,9 +680,11 @@ export const psbService = {
           admin_notes: null,
         })
         .eq('id', paymentId);
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal mengunggah ulang bukti pembayaran.'));
       const list = await this.getParentRegistrations(token);
-      return list.find((r) => r.payment?.id === paymentId) || list[0];
+      const updated = list.find((r) => r.payment?.id === paymentId) || list[0];
+      if (!updated) throw new Error('Data pembayaran tidak ditemukan setelah pembaruan.');
+      return updated;
     }
 
     const res = await apiRequest<{ registration: RegistrationRecord }>(
@@ -569,13 +709,38 @@ export const psbService = {
           supabase.from('school_quotas').select('*'),
           supabase.from('profiles').select('*').order('created_at', { ascending: false }),
         ]);
-      if (rErr) throw new Error(rErr.message);
+      if (rErr) throw new Error(formatSupabaseReadableError(rErr, 'Gagal memuat data pendaftar dari Supabase.'));
+
+      const normalizedRegs = (regs || []).map((row) => ({
+        ...row,
+        payment: Array.isArray(row.payment) ? row.payment[0] : row.payment,
+      })) as RegistrationRecord[];
+
+      const activeYear = overview.settings.academic_year;
+      const defaultQuotas: SchoolQuota[] = (['Pra Dasar', 'SD', 'SMP', 'SMA'] as const).map((unit) => ({
+        id: `default-q-${unit}`,
+        academic_year: activeYear,
+        unit,
+        quota: unit === 'Pra Dasar' ? 60 : unit === 'SD' ? 112 : 96,
+        updated_at: new Date().toISOString(),
+      }));
+
+      const defaultFees: RegistrationFeeConfig[] = [
+        { id: 'default-f-toddler', unit: 'Pra Dasar', education_level: 'Toddler', fee_amount: 500000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-pg', unit: 'Pra Dasar', education_level: 'Playgroup', fee_amount: 500000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-tka', unit: 'Pra Dasar', education_level: 'TK A', fee_amount: 500000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-tkb', unit: 'Pra Dasar', education_level: 'TK B', fee_amount: 500000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-sd', unit: 'SD', education_level: 'Kelas 1', fee_amount: 800000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-smp', unit: 'SMP', education_level: 'Kelas 7', fee_amount: 850000, additional_inclusion_fee: 200000, academic_year: activeYear },
+        { id: 'default-f-sma', unit: 'SMA', education_level: 'Kelas 10', fee_amount: 950000, additional_inclusion_fee: 200000, academic_year: activeYear },
+      ];
+
       return {
         overview,
-        registrations: (regs || []) as RegistrationRecord[],
+        registrations: normalizedRegs,
         allAnnouncements: (anns || []) as Announcement[],
-        allFees: (fees || []) as RegistrationFeeConfig[],
-        allQuotas: (quotas || []) as SchoolQuota[],
+        allFees: ((fees && fees.length > 0 ? fees : defaultFees) as RegistrationFeeConfig[]),
+        allQuotas: ((quotas && quotas.length > 0 ? quotas : defaultQuotas) as SchoolQuota[]),
         users: (profiles || []) as UserProfile[],
       };
     }
@@ -591,28 +756,48 @@ export const psbService = {
   ): Promise<RegistrationRecord> {
     if (supabase) {
       const { data: userRes } = await supabase.auth.getUser();
-      const { data: pay } = await supabase
+      const { data: prevPay } = await supabase
+        .from('payments')
+        .select('payment_status')
+        .eq('id', paymentId)
+        .maybeSingle();
+
+      const { data: pay, error: payErr } = await supabase
         .from('payments')
         .update({
           payment_status: decision,
-          verified_by: userRes.user?.id,
+          verified_by: userRes.user?.id || null,
           verified_at: new Date().toISOString(),
           admin_notes,
         })
         .eq('id', paymentId)
         .select('*')
-        .single();
-      if (pay) {
-        await supabase
-          .from('registrations')
-          .update({
-            registration_status: decision === 'verified' ? 'verified' : 'submitted',
-            allow_parent_edit: decision !== 'verified',
-          })
-          .eq('id', pay.registration_id);
-      }
+        .maybeSingle();
+      if (payErr) throw new Error(formatSupabaseReadableError(payErr, 'Gagal memverifikasi pembayaran di Supabase.'));
+      if (!pay) throw new Error('Data pembayaran tidak ditemukan atau Anda tidak memiliki izin verifikasi admin.');
+
+      const { error: regErr } = await supabase
+        .from('registrations')
+        .update({
+          registration_status: decision === 'verified' ? 'verified' : 'submitted',
+          allow_parent_edit: decision !== 'verified',
+        })
+        .eq('id', pay.registration_id);
+      if (regErr) throw new Error(formatSupabaseReadableError(regErr, 'Gagal memperbarui status pendaftaran.'));
+
+      await supabase.from('payment_status_history').insert({
+        payment_id: paymentId,
+        previous_status: prevPay?.payment_status || 'pending_verification',
+        new_status: decision,
+        notes: admin_notes || (decision === 'verified' ? 'Pembayaran diverifikasi admin' : 'Pembayaran ditolak admin'),
+        changed_by: userRes.user?.id || null,
+        changed_by_name: 'Administrator',
+      });
+
       const dash = await this.getAdminDashboard(token);
-      return dash.registrations.find((r) => r.payment?.id === paymentId)!;
+      const updated = dash.registrations.find((r) => r.payment?.id === paymentId);
+      if (!updated) throw new Error('Data pendaftar tidak ditemukan setelah verifikasi.');
+      return updated;
     }
 
     const res = await apiRequest<{ registration: RegistrationRecord }>(
@@ -635,8 +820,9 @@ export const psbService = {
         .update({ registration_status, allow_parent_edit })
         .eq('id', registrationId)
         .select('*')
-        .single();
-      if (error) throw new Error(error.message);
+        .maybeSingle();
+      if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal memperbarui status pendaftaran.'));
+      if (!data) throw new Error('Data pendaftaran tidak ditemukan atau hak akses admin diperlukan.');
       return data as RegistrationRecord;
     }
 
@@ -657,19 +843,55 @@ export const psbService = {
     }
   ): Promise<{ overview: PublicDashboardOverview }> {
     if (supabase) {
-      await supabase.from('school_settings').update(payload.settings).eq('id', payload.settings.id);
-      for (const q of payload.quotas) {
-        await supabase.from('school_quotas').update({ quota: q.quota }).eq('id', q.id);
+      const { error: sErr } = await supabase
+        .from('school_settings')
+        .upsert(
+          {
+            academic_year: payload.settings.academic_year,
+            registration_open: payload.settings.registration_open,
+            registration_start: payload.settings.registration_start,
+            registration_end: payload.settings.registration_end,
+            available_paths: payload.settings.available_paths,
+            pra_dasar_multi_fee_rule: payload.settings.pra_dasar_multi_fee_rule,
+            bank_name: payload.settings.bank_name,
+            account_number: payload.settings.account_number,
+            account_holder: payload.settings.account_holder,
+            unit_levels: payload.settings.unit_levels,
+          },
+          { onConflict: 'academic_year' }
+        );
+      if (sErr) throw new Error(formatSupabaseReadableError(sErr, 'Gagal menyimpan pengaturan umum PSB ke Supabase.'));
+
+      if (payload.quotas.length > 0) {
+        const { error: qErr } = await supabase
+          .from('school_quotas')
+          .upsert(
+            payload.quotas.map((q) => ({
+              academic_year: q.academic_year || payload.settings.academic_year,
+              unit: q.unit,
+              quota: q.quota,
+            })),
+            { onConflict: 'academic_year,unit' }
+          );
+        if (qErr) throw new Error(formatSupabaseReadableError(qErr, 'Gagal menyimpan kuota unit ke Supabase.'));
       }
-      for (const f of payload.fees) {
-        await supabase
+
+      if (payload.fees.length > 0) {
+        const { error: fErr } = await supabase
           .from('registration_fees')
-          .update({
-            fee_amount: f.fee_amount,
-            additional_inclusion_fee: f.additional_inclusion_fee,
-          })
-          .eq('id', f.id);
+          .upsert(
+            payload.fees.map((f) => ({
+              academic_year: f.academic_year || payload.settings.academic_year,
+              unit: f.unit,
+              education_level: f.education_level,
+              fee_amount: f.fee_amount,
+              additional_inclusion_fee: f.additional_inclusion_fee,
+            })),
+            { onConflict: 'academic_year,unit,education_level' }
+          );
+        if (fErr) throw new Error(formatSupabaseReadableError(fErr, 'Gagal menyimpan tarif formulir ke Supabase.'));
       }
+
       return { overview: await this.getPublicOverview() };
     }
 
@@ -684,8 +906,13 @@ export const psbService = {
     payload: { title: string; content: string; is_active: boolean }
   ): Promise<{ allAnnouncements: Announcement[] }> {
     if (supabase) {
-      await supabase.from('announcements').insert(payload);
-      const { data } = await supabase.from('announcements').select('*').order('created_at', { ascending: false });
+      const { error: insErr } = await supabase.from('announcements').insert(payload);
+      if (insErr) throw new Error(formatSupabaseReadableError(insErr, 'Gagal menerbitkan pengumuman ke Supabase.'));
+      const { data, error: selErr } = await supabase
+        .from('announcements')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (selErr) throw new Error(formatSupabaseReadableError(selErr, 'Gagal memuat ulang pengumuman.'));
       return { allAnnouncements: (data || []) as Announcement[] };
     }
     return apiRequest('/api/admin/announcements', {
@@ -700,8 +927,13 @@ export const psbService = {
     payload: Partial<Announcement>
   ): Promise<{ allAnnouncements: Announcement[] }> {
     if (supabase) {
-      await supabase.from('announcements').update(payload).eq('id', id);
-      const { data } = await supabase.from('announcements').select('*').order('created_at', { ascending: false });
+      const { error: updErr } = await supabase.from('announcements').update(payload).eq('id', id);
+      if (updErr) throw new Error(formatSupabaseReadableError(updErr, 'Gagal memperbarui pengumuman di Supabase.'));
+      const { data, error: selErr } = await supabase
+        .from('announcements')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (selErr) throw new Error(formatSupabaseReadableError(selErr, 'Gagal memuat ulang pengumuman.'));
       return { allAnnouncements: (data || []) as Announcement[] };
     }
     return apiRequest(`/api/admin/announcements/${id}`, {
@@ -712,8 +944,13 @@ export const psbService = {
 
   async deleteAnnouncement(token: string, id: string): Promise<{ allAnnouncements: Announcement[] }> {
     if (supabase) {
-      await supabase.from('announcements').delete().eq('id', id);
-      const { data } = await supabase.from('announcements').select('*').order('created_at', { ascending: false });
+      const { error: delErr } = await supabase.from('announcements').delete().eq('id', id);
+      if (delErr) throw new Error(formatSupabaseReadableError(delErr, 'Gagal menghapus pengumuman di Supabase.'));
+      const { data, error: selErr } = await supabase
+        .from('announcements')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (selErr) throw new Error(formatSupabaseReadableError(selErr, 'Gagal memuat ulang pengumuman.'));
       return { allAnnouncements: (data || []) as Announcement[] };
     }
     return apiRequest(`/api/admin/announcements/${id}`, { method: 'DELETE' }, token);
@@ -730,8 +967,9 @@ export const psbService = {
         .update(payload)
         .eq('id', userId)
         .select('*')
-        .single();
-      if (error) throw new Error(error.message);
+        .maybeSingle();
+      if (error) throw new Error(formatSupabaseReadableError(error, 'Gagal memperbarui akun pengguna di Supabase.'));
+      if (!data) throw new Error('Profil pengguna tidak ditemukan atau hak akses admin diperlukan.');
       return { user: data as UserProfile };
     }
     return apiRequest(`/api/admin/users/${userId}`, {

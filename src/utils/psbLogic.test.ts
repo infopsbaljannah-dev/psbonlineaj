@@ -130,7 +130,8 @@ test('exportRegistrationsToCSV neutralizes CSV formula injection', () => {
   assert.ok(csv.includes('"\'=cmd|""/C calc""!A0"'));
 });
 
-test('validateUsername accepts admin username with spaces', () => {
+test('validateUsername accepts admin usernames with spaces', () => {
   assert.equal(validateUsername('admin psb aj').valid, true);
+  assert.equal(validateUsername('admin1 psb').valid, true);
   assert.equal(validateUsername('abc').valid, false);
 });

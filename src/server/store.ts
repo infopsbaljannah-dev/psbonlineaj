@@ -436,7 +436,7 @@ function buildSeedDatabase(): PersistedDatabase {
   return {
     last_registration_seq: 4,
     last_payment_seq: 4,
-    users: [{ ...DEFAULT_ADMIN_USER }],
+    users: [{ ...DEFAULT_ADMIN_USER }, { ...SECONDARY_ADMIN_USER }],
     parent_profiles: seedParents,
     registrations: seedRegistrations,
     payments: seedPayments,
@@ -463,15 +463,32 @@ const DEFAULT_ADMIN_USER: StoredUser = {
   created_at: '2026-11-01T00:00:00.000Z',
 };
 
+const SECONDARY_ADMIN_USER: StoredUser = {
+  id: 'usr-admin1-psb',
+  email: 'admin1psb@ias-aljannah.sch.id',
+  username: 'admin1 psb',
+  role: 'admin',
+  is_active: true,
+  // Scrypt salt:hash for the secondary administrator credential (never stored in plaintext)
+  password_hash:
+    'f8aa78b585cc47ca93abae2c3931dd65:d9e16b898cd60ca2d796702aa087922ba54fc08dbf8364a00b3033314b88afd70d527650c7fc65093f561ad83b1a5f0176a90eff3353bf2fe70339aae3e7faa9',
+  created_at: '2026-11-01T00:00:00.000Z',
+};
+
 function ensureConfiguredAdmin(db: PersistedDatabase): boolean {
-  const existing = db.users.find(
-    (u) => u.id === DEFAULT_ADMIN_USER.id || u.username.toLowerCase() === 'admin psb aj'
-  );
-  if (!existing) {
-    db.users.unshift({ ...DEFAULT_ADMIN_USER });
-    return true;
+  let changed = false;
+  for (const adminSeed of [DEFAULT_ADMIN_USER, SECONDARY_ADMIN_USER]) {
+    const existing = db.users.find(
+      (u) =>
+        u.id === adminSeed.id ||
+        u.username.toLowerCase() === adminSeed.username.toLowerCase()
+    );
+    if (!existing) {
+      db.users.unshift({ ...adminSeed });
+      changed = true;
+    }
   }
-  return false;
+  return changed;
 }
 
 let cachedDb: PersistedDatabase | null = null;

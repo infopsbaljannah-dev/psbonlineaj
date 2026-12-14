@@ -244,6 +244,23 @@ as $$
   limit 1;
 $$;
 
+-- Check email & username uniqueness before signup (zero PII exposed)
+create or replace function public.check_registration_availability(
+  check_email text,
+  check_username text
+)
+returns jsonb
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'emailTaken', exists(select 1 from public.profiles where lower(email) = lower(trim(check_email))),
+    'usernameTaken', exists(select 1 from public.profiles where lower(username) = lower(trim(check_username)))
+  );
+$$;
+
 -- Public aggregate quota stats (zero PII exposed)
 create or replace function public.get_public_quota_stats(target_academic_year text)
 returns table (
@@ -300,8 +317,29 @@ begin
     raise exception 'Unauthorized';
   end if;
 
+  -- Pastikan baris profile ada untuk auth user (mencegah FK error bila akun dibuat sebelum trigger aktif)
+  insert into public.profiles (id, email, username, role, is_active)
+  select
+    u.id,
+    lower(u.email),
+    coalesce(
+      nullif(trim(u.raw_user_meta_data->>'username'), ''),
+      split_part(u.email, '@', 1) || '_' || substr(u.id::text, 1, 6)
+    ),
+    'parent',
+    true
+  from auth.users u
+  where u.id = v_user_id and u.email is not null
+  on conflict (id) do nothing;
+
   select * into v_settings from public.school_settings order by created_at desc limit 1;
-  if not found or not v_settings.registration_open then
+  if not found then
+    insert into public.school_settings (academic_year, registration_open)
+    values ('2026/2027', true)
+    on conflict (academic_year) do nothing;
+    select * into v_settings from public.school_settings order by created_at desc limit 1;
+  end if;
+  if not v_settings.registration_open then
     raise exception 'Pendaftaran PSB sedang ditutup.';
   end if;
 
@@ -429,6 +467,10 @@ drop policy if exists "Users can view own profile" on public.profiles;
 create policy "Users can view own profile" on public.profiles
   for select using (auth.uid() = id or public.is_admin());
 
+drop policy if exists "Users can insert own profile" on public.profiles;
+create policy "Users can insert own profile" on public.profiles
+  for insert with check (auth.uid() = id and role = 'parent');
+
 drop policy if exists "Users can update own username" on public.profiles;
 create policy "Users can update own username" on public.profiles
   for update using (auth.uid() = id)
@@ -541,6 +583,7 @@ grant usage on schema public to anon, authenticated;
 grant select on public.school_settings, public.school_quotas, public.registration_fees, public.announcements to anon;
 grant execute on function public.get_public_quota_stats(text) to anon, authenticated;
 grant execute on function public.resolve_login_email(text) to anon, authenticated;
+grant execute on function public.check_registration_availability(text, text) to anon, authenticated;
 grant execute on function public.is_admin() to anon, authenticated;
 
 -- Pengguna login (authenticated) tunduk penuh pada RLS di atas
@@ -557,6 +600,21 @@ grant select, insert, update, delete on
 to authenticated;
 grant usage, select on sequence public.registration_number_seq, public.payment_number_seq to authenticated;
 grant execute on function public.create_registration_with_payment(jsonb) to authenticated;
+
+-- Sinkronkan auth.users yang belum memiliki baris di public.profiles (mencegah "Cannot coerce the result to a single JSON object")
+insert into public.profiles (id, email, username, role, is_active)
+select
+  u.id,
+  lower(u.email),
+  coalesce(
+    nullif(trim(u.raw_user_meta_data->>'username'), ''),
+    split_part(u.email, '@', 1) || '_' || substr(u.id::text, 1, 6)
+  ),
+  'parent',
+  true
+from auth.users u
+where u.email is not null
+on conflict (id) do nothing;
 
 -- ============================================================================
 -- SUPABASE STORAGE BUCKET (PRIVATE: payment-proofs)
