@@ -71,6 +71,12 @@ const SQL_TEMPLATES: Array<{
     sql: 'SELECT username, email, role, is_active, created_at FROM profiles ORDER BY created_at DESC LIMIT 50;',
   },
   {
+    id: 'mig-fix-perm',
+    label: 'Fix: Permission Denied for table school_settings (GRANT & RLS)',
+    category: 'Migrasi Supabase',
+    sql: `-- Perbaikan warning: "permission denied for table school_settings"\n-- Jalankan di Supabase Dashboard -> SQL Editor -> New query -> Run\n\ngrant usage on schema public to anon, authenticated;\n\n-- 1. Izin baca publik (anon) hanya untuk tabel katalog non-PII\ngrant select on\n  public.school_settings,\n  public.school_quotas,\n  public.registration_fees,\n  public.announcements\nto anon;\n\n-- 2. Izin tabel untuk pengguna login (authenticated), tetap dibatasi RLS\ngrant select, insert, update, delete on\n  public.profiles,\n  public.parent_profiles,\n  public.registrations,\n  public.payments,\n  public.payment_status_history,\n  public.school_settings,\n  public.school_quotas,\n  public.registration_fees,\n  public.announcements\nto authenticated;\n\ngrant usage, select on sequence\n  public.registration_number_seq,\n  public.payment_number_seq\nto authenticated;\n\ngrant execute on function public.get_public_quota_stats(text) to anon, authenticated;\ngrant execute on function public.resolve_login_email(text) to anon, authenticated;\ngrant execute on function public.is_admin() to anon, authenticated;\ngrant execute on function public.create_registration_with_payment(jsonb) to authenticated;\n\n-- 3. Pastikan RLS & policy baca publik aktif di tabel katalog\nalter table public.school_settings enable row level security;\nalter table public.school_quotas enable row level security;\nalter table public.registration_fees enable row level security;\nalter table public.announcements enable row level security;\n\ndrop policy if exists "Public read school_settings" on public.school_settings;\ncreate policy "Public read school_settings" on public.school_settings for select using (true);\n\ndrop policy if exists "Public read school_quotas" on public.school_quotas;\ncreate policy "Public read school_quotas" on public.school_quotas for select using (true);\n\ndrop policy if exists "Public read registration_fees" on public.registration_fees;\ncreate policy "Public read registration_fees" on public.registration_fees for select using (true);\n\ndrop policy if exists "Public read active announcements" on public.announcements;\ncreate policy "Public read active announcements" on public.announcements\n  for select using (is_active = true or public.is_admin());`,
+  },
+  {
     id: 'mig-schema',
     label: 'Migrasi: Skema Lengkap, RLS, RPC & Storage (001_initial_schema.sql)',
     category: 'Migrasi Supabase',
@@ -232,10 +238,15 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
         setConfig(saved.config);
       }
 
+      const hasPermissionDenied = probe.tables.some((t) => t.status === 'permission_denied');
       showToast(
-        probe.ok ? 'Uji koneksi selesai' : 'Koneksi gagal',
+        probe.ok
+          ? 'Uji koneksi selesai'
+          : hasPermissionDenied
+          ? 'Peringatan Izin Tabel (Permission Denied)'
+          : 'Koneksi gagal',
         probe.message,
-        probe.status === 'connected' ? 'success' : probe.status === 'schema_missing' ? 'info' : 'error'
+        probe.status === 'connected' ? 'success' : probe.status === 'schema_missing' || hasPermissionDenied ? 'info' : 'error'
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menghubungi server Supabase.';
@@ -268,6 +279,17 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
       setSqlError(null);
       setSqlResult(null);
     }
+  };
+
+  const handleOpenPermissionFixSql = () => {
+    const tpl = SQL_TEMPLATES.find((t) => t.id === 'mig-fix-perm');
+    if (tpl) {
+      setSelectedTemplateId(tpl.id);
+      setSqlText(tpl.sql);
+      setSqlError(null);
+      setSqlResult(null);
+    }
+    setSubTab('sql');
   };
 
   const handleRunSql = async () => {
@@ -603,9 +625,31 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
           {/* Table Diagnostics */}
           {tableDiagnostics.length > 0 && (
             <div className="rounded-2xl border border-stone-200 bg-white p-6 dark:border-stone-800 dark:bg-[#121D17]">
-              <h3 className="text-sm font-bold text-stone-950 dark:text-stone-50">
-                Status Skema Tabel & Kebijakan RLS Supabase
-              </h3>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-bold text-stone-950 dark:text-stone-50">
+                  Status Skema Tabel &amp; Kebijakan RLS Supabase
+                </h3>
+                {tableDiagnostics.some((item) => item.status === 'permission_denied') && (
+                  <button
+                    type="button"
+                    onClick={handleOpenPermissionFixSql}
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700 dark:bg-amber-700 dark:hover:bg-amber-600"
+                  >
+                    <FileCode2 className="h-3.5 w-3.5" />
+                    <span>Buka SQL Perbaikan Permission</span>
+                  </button>
+                )}
+              </div>
+
+              {tableDiagnostics.some((item) => item.status === 'permission_denied') && (
+                <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  Terdeteksi peringatan <strong>permission denied</strong> pada tabel publik (mis.{' '}
+                  <code className="font-mono-tabular">school_settings</code>). Jalankan skrip{' '}
+                  <strong>GRANT</strong> &amp; policy baca publik melalui tombol{' '}
+                  <strong>Buka SQL Perbaikan Permission</strong> lalu eksekusi di SQL Editor Dashboard Supabase.
+                </div>
+              )}
+
               <div className="mt-4 overflow-x-auto">
                 <table className="w-full text-left text-xs">
                   <thead>
@@ -635,11 +679,14 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
                               Belum Dibuat
                             </span>
                           )}
-                          {item.status !== 'ready' &&
-                            item.status !== 'restricted' &&
-                            item.status !== 'missing' && (
-                              <span className="text-red-600 dark:text-red-400">Error</span>
-                            )}
+                          {item.status === 'permission_denied' && (
+                            <span className="text-amber-700 dark:text-amber-400">
+                              Izin GRANT Belum Aktif
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="text-red-600 dark:text-red-400">Error</span>
+                          )}
                         </td>
                         <td className="py-2.5 text-stone-600 dark:text-stone-300">{item.detail}</td>
                       </tr>

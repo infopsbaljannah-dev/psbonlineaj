@@ -65,9 +65,16 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
 
 export interface SupabaseTableDiagnostic {
   table: string;
-  status: 'ready' | 'missing' | 'restricted';
+  status: 'ready' | 'missing' | 'restricted' | 'permission_denied' | 'error';
   detail: string;
 }
+
+const PUBLIC_READ_TABLES = new Set([
+  'school_settings',
+  'school_quotas',
+  'registration_fees',
+  'announcements',
+]);
 
 export async function probeSupabaseOnlineConnection(
   url: string,
@@ -116,15 +123,23 @@ export async function probeSupabaseOnlineConnection(
           msg.toLowerCase().includes('permission denied') ||
           msg.toLowerCase().includes('row-level security')
         ) {
-          diagnostics.push({
-            table: tbl,
-            status: 'restricted',
-            detail: 'Tabel aktif & dilindungi RLS.',
-          });
+          if (PUBLIC_READ_TABLES.has(tbl)) {
+            diagnostics.push({
+              table: tbl,
+              status: 'permission_denied',
+              detail: `Izin baca publik (GRANT SELECT / Policy) belum aktif untuk tabel ${tbl}. Jalankan skrip perbaikan GRANT di tab SQL Editor.`,
+            });
+          } else {
+            diagnostics.push({
+              table: tbl,
+              status: 'restricted',
+              detail: 'Tabel aktif & dilindungi RLS (memerlukan login).',
+            });
+          }
         } else {
           diagnostics.push({
             table: tbl,
-            status: 'error' as never,
+            status: 'error',
             detail: msg || 'Gagal memeriksa tabel.',
           });
         }
@@ -143,6 +158,7 @@ export async function probeSupabaseOnlineConnection(
   }
 
   const missingCount = diagnostics.filter((d) => d.status === 'missing').length;
+  const permDeniedCount = diagnostics.filter((d) => d.status === 'permission_denied').length;
   const anyInvalidKey = diagnostics.some((d) =>
     d.detail.toLowerCase().includes('invalid api key') || d.detail.toLowerCase().includes('jwt')
   );
@@ -161,6 +177,15 @@ export async function probeSupabaseOnlineConnection(
       ok: true,
       status: 'schema_missing',
       message: `Koneksi ke Supabase berhasil, namun ${missingCount} tabel belum dibuat. Jalankan skrip 001_initial_schema.sql di SQL Editor Supabase.`,
+      tables: diagnostics,
+    };
+  }
+
+  if (permDeniedCount > 0) {
+    return {
+      ok: false,
+      status: 'error',
+      message: `Permission denied pada ${permDeniedCount} tabel publik (mis. school_settings). Salin dan jalankan template "Fix: Permission Denied" di tab SQL Editor pada Dashboard Supabase.`,
       tables: diagnostics,
     };
   }

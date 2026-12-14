@@ -132,7 +132,13 @@ export const psbService = {
           supabase.from('announcements').select('*').eq('is_active', true).order('created_at', { ascending: false }),
         ]);
       if (sErr || !settingsRow) {
-        throw new Error(sErr?.message || 'Gagal memuat pengaturan PSB dari Supabase.');
+        const msg = sErr?.message || '';
+        if (sErr?.code === '42501' || msg.toLowerCase().includes('permission denied')) {
+          throw new Error(
+            'Peringatan Supabase: permission denied for table school_settings. Jalankan perintah GRANT USAGE & GRANT SELECT di Supabase Dashboard → SQL Editor.'
+          );
+        }
+        throw new Error(msg || 'Gagal memuat pengaturan PSB dari Supabase.');
       }
       const settings = settingsRow as SchoolSettings;
       const { data: quotaRows, error: qErr } = await supabase.rpc('get_public_quota_stats', {
@@ -197,7 +203,16 @@ export const psbService = {
         const { data: resolvedEmail, error: resErr } = await supabase.rpc('resolve_login_email', {
           identifier: emailToUse,
         });
-        if (resErr || !resolvedEmail) {
+        if (resErr) {
+          const msg = resErr.message || '';
+          if (resErr.code === '42501' || msg.toLowerCase().includes('permission denied')) {
+            throw new Error(
+              'Izin fungsi login Supabase (resolve_login_email) belum aktif. Jalankan skrip GRANT EXECUTE di SQL Editor Supabase, atau login sementara menggunakan alamat email.'
+            );
+          }
+          throw new Error('Username tidak ditemukan atau akun tidak aktif.');
+        }
+        if (!resolvedEmail) {
           throw new Error('Username tidak ditemukan atau akun tidak aktif.');
         }
         emailToUse = resolvedEmail;

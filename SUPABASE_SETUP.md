@@ -164,6 +164,7 @@ Anda dapat men-deploy ke **Vercel**, **Netlify**, atau **Cloud Run / VPS Node.js
 ## 19. Cara Mengatasi Error yang Umum Terjadi
 | Gejala Error | Penyebab Umum | Solusi |
 |---|---|---|
+| `permission denied for table school_settings` | Role `anon` / `authenticated` belum diberi hak `GRANT USAGE` & `GRANT SELECT` sebelum RLS dievaluasi | Jalankan blok `grant usage on schema public` & `grant select on public.school_settings ...` pada `001_initial_schema.sql` (atau template Fix di Admin → Database Supabase → SQL Editor) |
 | `Invalid login credentials` | Email belum dikonfirmasi atau password salah | Cek **Authentication → Users** dan pastikan email sudah confirmed atau reset password |
 | `new row violates row-level security policy` | Policy RLS belum dijalankan atau `role` belum diset `admin` | Jalankan ulang bagian policy di `001_initial_schema.sql` dan pastikan `profiles.role = 'admin'` |
 | Gagal upload bukti pembayaran (`403` / `413`) | Ukuran file > 5 MB, format bukan JPG/PNG/PDF, atau path tidak diawali `auth.uid()` | Pastikan file <= 5 MB, format valid, dan user sudah terautentikasi |

@@ -425,33 +425,42 @@ alter table public.registration_fees enable row level security;
 alter table public.announcements enable row level security;
 
 -- PROFILES POLICIES
+drop policy if exists "Users can view own profile" on public.profiles;
 create policy "Users can view own profile" on public.profiles
   for select using (auth.uid() = id or public.is_admin());
 
+drop policy if exists "Users can update own username" on public.profiles;
 create policy "Users can update own username" on public.profiles
   for update using (auth.uid() = id)
   with check (auth.uid() = id and role = (select role from public.profiles where id = auth.uid()));
 
+drop policy if exists "Admins can update any profile" on public.profiles;
 create policy "Admins can update any profile" on public.profiles
   for update using (public.is_admin());
 
 -- PARENT PROFILES POLICIES
+drop policy if exists "Parents view own parent_profile" on public.parent_profiles;
 create policy "Parents view own parent_profile" on public.parent_profiles
   for select using (user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "Parents insert own parent_profile" on public.parent_profiles;
 create policy "Parents insert own parent_profile" on public.parent_profiles
   for insert with check (user_id = auth.uid());
 
+drop policy if exists "Parents update own parent_profile" on public.parent_profiles;
 create policy "Parents update own parent_profile" on public.parent_profiles
   for update using (user_id = auth.uid() or public.is_admin());
 
 -- REGISTRATIONS POLICIES
+drop policy if exists "Parents read own registrations" on public.registrations;
 create policy "Parents read own registrations" on public.registrations
   for select using (parent_user_id = auth.uid() or public.is_admin());
 
+drop policy if exists "Parents insert own registrations" on public.registrations;
 create policy "Parents insert own registrations" on public.registrations
   for insert with check (parent_user_id = auth.uid());
 
+drop policy if exists "Parents update own editable registrations" on public.registrations;
 create policy "Parents update own editable registrations" on public.registrations
   for update using (
     (parent_user_id = auth.uid() and allow_parent_edit = true and registration_status not in ('verified', 'accepted'))
@@ -459,6 +468,7 @@ create policy "Parents update own editable registrations" on public.registration
   );
 
 -- PAYMENTS POLICIES (Orang tua DILARANG verifikasi/ubah status ke verified/rejected)
+drop policy if exists "Parents read own payments" on public.payments;
 create policy "Parents read own payments" on public.payments
   for select using (
     exists (
@@ -467,6 +477,7 @@ create policy "Parents read own payments" on public.payments
     ) or public.is_admin()
   );
 
+drop policy if exists "Parents can reupload rejected or unpaid proof" on public.payments;
 create policy "Parents can reupload rejected or unpaid proof" on public.payments
   for update using (
     exists (
@@ -476,10 +487,12 @@ create policy "Parents can reupload rejected or unpaid proof" on public.payments
   )
   with check (payment_status = 'pending_verification');
 
+drop policy if exists "Admins full access to payments" on public.payments;
 create policy "Admins full access to payments" on public.payments
-  for all using (public.is_admin());
+  for all using (public.is_admin()) with check (public.is_admin());
 
 -- PAYMENT STATUS HISTORY POLICIES
+drop policy if exists "View own payment history or admin" on public.payment_status_history;
 create policy "View own payment history or admin" on public.payment_status_history
   for select using (
     exists (
@@ -489,22 +502,61 @@ create policy "View own payment history or admin" on public.payment_status_histo
     ) or public.is_admin()
   );
 
+drop policy if exists "Insert payment history for owner or admin" on public.payment_status_history;
 create policy "Insert payment history for owner or admin" on public.payment_status_history
   for insert with check (public.is_admin() or changed_by = auth.uid());
 
 -- SETTINGS, QUOTAS, FEES, ANNOUNCEMENTS (Public read, Admin write)
+drop policy if exists "Public read school_settings" on public.school_settings;
 create policy "Public read school_settings" on public.school_settings for select using (true);
-create policy "Admin write school_settings" on public.school_settings for all using (public.is_admin());
+drop policy if exists "Admin write school_settings" on public.school_settings;
+create policy "Admin write school_settings" on public.school_settings
+  for all using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "Public read school_quotas" on public.school_quotas;
 create policy "Public read school_quotas" on public.school_quotas for select using (true);
-create policy "Admin write school_quotas" on public.school_quotas for all using (public.is_admin());
+drop policy if exists "Admin write school_quotas" on public.school_quotas;
+create policy "Admin write school_quotas" on public.school_quotas
+  for all using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "Public read registration_fees" on public.registration_fees;
 create policy "Public read registration_fees" on public.registration_fees for select using (true);
-create policy "Admin write registration_fees" on public.registration_fees for all using (public.is_admin());
+drop policy if exists "Admin write registration_fees" on public.registration_fees;
+create policy "Admin write registration_fees" on public.registration_fees
+  for all using (public.is_admin()) with check (public.is_admin());
 
+drop policy if exists "Public read active announcements" on public.announcements;
 create policy "Public read active announcements" on public.announcements
   for select using (is_active = true or public.is_admin());
-create policy "Admin write announcements" on public.announcements for all using (public.is_admin());
+drop policy if exists "Admin write announcements" on public.announcements;
+create policy "Admin write announcements" on public.announcements
+  for all using (public.is_admin()) with check (public.is_admin());
+
+-- ============================================================================
+-- EXPLICIT GRANTS (Mencegah error "permission denied for table school_settings")
+-- ============================================================================
+grant usage on schema public to anon, authenticated;
+
+-- Publik (anon) hanya boleh membaca tabel non-PII & memanggil RPC publik
+grant select on public.school_settings, public.school_quotas, public.registration_fees, public.announcements to anon;
+grant execute on function public.get_public_quota_stats(text) to anon, authenticated;
+grant execute on function public.resolve_login_email(text) to anon, authenticated;
+grant execute on function public.is_admin() to anon, authenticated;
+
+-- Pengguna login (authenticated) tunduk penuh pada RLS di atas
+grant select, insert, update, delete on
+  public.profiles,
+  public.parent_profiles,
+  public.registrations,
+  public.payments,
+  public.payment_status_history,
+  public.school_settings,
+  public.school_quotas,
+  public.registration_fees,
+  public.announcements
+to authenticated;
+grant usage, select on sequence public.registration_number_seq, public.payment_number_seq to authenticated;
+grant execute on function public.create_registration_with_payment(jsonb) to authenticated;
 
 -- ============================================================================
 -- SUPABASE STORAGE BUCKET (PRIVATE: payment-proofs)
@@ -519,6 +571,7 @@ values (
 )
 on conflict (id) do nothing;
 
+drop policy if exists "Parents upload own payment proof" on storage.objects;
 create policy "Parents upload own payment proof"
 on storage.objects for insert to authenticated
 with check (
@@ -526,6 +579,7 @@ with check (
   and (storage.foldername(name))[1] = auth.uid()::text
 );
 
+drop policy if exists "Parents view own payment proof or admin" on storage.objects;
 create policy "Parents view own payment proof or admin"
 on storage.objects for select to authenticated
 using (
@@ -533,6 +587,7 @@ using (
   and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin())
 );
 
+drop policy if exists "Admins manage all payment proofs" on storage.objects;
 create policy "Admins manage all payment proofs"
 on storage.objects for delete to authenticated
 using (bucket_id = 'payment-proofs' and public.is_admin());
