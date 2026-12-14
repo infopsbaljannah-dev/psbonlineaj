@@ -1,12 +1,60 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || '';
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
+const RUNTIME_CFG_KEY = 'psb_supabase_runtime_public_cfg';
 
-export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+const envSupabaseUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || '';
+const envSupabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || '';
+
+interface RuntimePublicCfg {
+  url: string;
+  anonKey: string;
+  enabled: boolean;
+}
+
+function readRuntimePublicConfig(): RuntimePublicCfg | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_CFG_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RuntimePublicCfg>;
+    if (parsed.enabled && parsed.url && parsed.anonKey) {
+      return {
+        url: String(parsed.url).trim(),
+        anonKey: String(parsed.anonKey).trim(),
+        enabled: true,
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+export function setRuntimeSupabasePublicConfig(cfg: RuntimePublicCfg | null): void {
+  if (typeof window === 'undefined') return;
+  if (!cfg || !cfg.enabled || !cfg.url || !cfg.anonKey) {
+    window.localStorage.removeItem(RUNTIME_CFG_KEY);
+    return;
+  }
+  window.localStorage.setItem(
+    RUNTIME_CFG_KEY,
+    JSON.stringify({
+      url: cfg.url.trim(),
+      anonKey: cfg.anonKey.trim(),
+      enabled: true,
+    })
+  );
+}
+
+const runtimeCfg = readRuntimePublicConfig();
+const activeUrl = envSupabaseUrl || (runtimeCfg?.enabled ? runtimeCfg.url : '');
+const activeAnonKey = envSupabaseAnonKey || (runtimeCfg?.enabled ? runtimeCfg.anonKey : '');
+
+export const isEnvSupabaseConfigured = Boolean(envSupabaseUrl && envSupabaseAnonKey);
+export const isSupabaseConfigured = Boolean(activeUrl && activeAnonKey);
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(supabaseUrl, supabaseAnonKey, {
+  ? createClient(activeUrl, activeAnonKey, {
       auth: {
         persistSession: true,
         autoRefreshToken: true,
@@ -14,3 +62,113 @@ export const supabase: SupabaseClient | null = isSupabaseConfigured
       },
     })
   : null;
+
+export interface SupabaseTableDiagnostic {
+  table: string;
+  status: 'ready' | 'missing' | 'restricted';
+  detail: string;
+}
+
+export async function probeSupabaseOnlineConnection(
+  url: string,
+  anonKey: string
+): Promise<{
+  ok: boolean;
+  status: 'connected' | 'schema_missing' | 'error';
+  message: string;
+  tables: SupabaseTableDiagnostic[];
+}> {
+  const client = createClient(url.trim(), anonKey.trim(), {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  const tablesToCheck = [
+    'school_settings',
+    'school_quotas',
+    'registration_fees',
+    'announcements',
+    'registrations',
+    'payments',
+    'profiles',
+  ];
+
+  const diagnostics: SupabaseTableDiagnostic[] = [];
+
+  for (const tbl of tablesToCheck) {
+    try {
+      const { error } = await client.from(tbl).select('*', { count: 'exact', head: true });
+      if (!error) {
+        diagnostics.push({ table: tbl, status: 'ready', detail: 'Tabel siap & dapat diakses.' });
+      } else {
+        const msg = error.message || '';
+        if (
+          error.code === '42P01' ||
+          msg.toLowerCase().includes('does not exist') ||
+          msg.toLowerCase().includes('could not find the table')
+        ) {
+          diagnostics.push({
+            table: tbl,
+            status: 'missing',
+            detail: 'Tabel belum dibuat (jalankan migrasi SQL).',
+          });
+        } else if (
+          error.code === '42501' ||
+          msg.toLowerCase().includes('permission denied') ||
+          msg.toLowerCase().includes('row-level security')
+        ) {
+          diagnostics.push({
+            table: tbl,
+            status: 'restricted',
+            detail: 'Tabel aktif & dilindungi RLS.',
+          });
+        } else {
+          diagnostics.push({
+            table: tbl,
+            status: 'error' as never,
+            detail: msg || 'Gagal memeriksa tabel.',
+          });
+        }
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        status: 'error',
+        message:
+          err instanceof Error
+            ? `Gagal menghubungi server Supabase: ${err.message}`
+            : 'Gagal menghubungi endpoint Supabase.',
+        tables: diagnostics,
+      };
+    }
+  }
+
+  const missingCount = diagnostics.filter((d) => d.status === 'missing').length;
+  const anyInvalidKey = diagnostics.some((d) =>
+    d.detail.toLowerCase().includes('invalid api key') || d.detail.toLowerCase().includes('jwt')
+  );
+
+  if (anyInvalidKey) {
+    return {
+      ok: false,
+      status: 'error',
+      message: 'Anon/Public Key tidak valid untuk Project URL Supabase ini.',
+      tables: diagnostics,
+    };
+  }
+
+  if (missingCount > 0) {
+    return {
+      ok: true,
+      status: 'schema_missing',
+      message: `Koneksi ke Supabase berhasil, namun ${missingCount} tabel belum dibuat. Jalankan skrip 001_initial_schema.sql di SQL Editor Supabase.`,
+      tables: diagnostics,
+    };
+  }
+
+  return {
+    ok: true,
+    status: 'connected',
+    message: 'Koneksi Supabase Online berhasil dan seluruh tabel inti siap digunakan.',
+    tables: diagnostics,
+  };
+}

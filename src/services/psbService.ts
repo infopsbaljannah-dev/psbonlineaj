@@ -1,6 +1,15 @@
-import { isSupabaseConfigured, supabase } from '../lib/supabaseClient';
+import {
+  isEnvSupabaseConfigured,
+  isSupabaseConfigured,
+  probeSupabaseOnlineConnection,
+  setRuntimeSupabasePublicConfig,
+  supabase,
+  type SupabaseTableDiagnostic,
+} from '../lib/supabaseClient';
 import type {
+  AcademicYearSummary,
   Announcement,
+  BackupLogEntry,
   ParentProfile,
   PaymentRecord,
   PublicDashboardOverview,
@@ -10,10 +19,22 @@ import type {
   RegistrationStatus,
   SchoolQuota,
   SchoolSettings,
+  SqlQueryResult,
+  SupabaseConnectionConfig,
   UserProfile,
   UserRole,
 } from '../types/psb';
-import { calculateAgeFromBirthDate, calculateRegistrationFee } from '../utils/psbLogic';
+import {
+  calculateAgeFromBirthDate,
+  calculateRegistrationFee,
+  exportRegistrationsToCSV,
+} from '../utils/psbLogic';
+import {
+  buildAcademicYearJsonBackup,
+  evaluateReadOnlySql,
+  filterBackupDatasetByAcademicYear,
+  generateAcademicYearSqlBackup,
+} from '../utils/supabaseAdminLogic';
 
 export interface AuthResponse {
   token: string;
@@ -702,5 +723,229 @@ export const psbService = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }, token);
+  },
+
+  async getSupabaseAdminOverview(token: string): Promise<{
+    config: SupabaseConnectionConfig;
+    envConfigured: boolean;
+    backupLogs: BackupLogEntry[];
+    academicYears: AcademicYearSummary[];
+  }> {
+    if (supabase) {
+      const dash = await this.getAdminDashboard(token);
+      const yearSet = new Set<string>();
+      yearSet.add(dash.overview.settings.academic_year);
+      for (const q of dash.allQuotas) yearSet.add(q.academic_year);
+      for (const f of dash.allFees) yearSet.add(f.academic_year);
+      for (const r of dash.registrations) yearSet.add(r.academic_year);
+
+      const academicYears: AcademicYearSummary[] = Array.from(yearSet)
+        .filter(Boolean)
+        .sort((a, b) => b.localeCompare(a))
+        .map((yr) => {
+          const regs = dash.registrations.filter((r) => r.academic_year === yr);
+          const verified = regs.filter(
+            (r) =>
+              r.payment?.payment_status === 'verified' ||
+              r.registration_status === 'verified' ||
+              r.registration_status === 'accepted'
+          ).length;
+          return {
+            academic_year: yr,
+            is_current: yr === dash.overview.settings.academic_year,
+            registrations_count: regs.length,
+            verified_count: verified,
+            payments_count: regs.filter((r) => Boolean(r.payment)).length,
+            quotas_count: dash.allQuotas.filter((q) => q.academic_year === yr).length,
+            fees_count: dash.allFees.filter((f) => f.academic_year === yr).length,
+          };
+        });
+
+      return {
+        config: {
+          supabase_url: import.meta.env.VITE_SUPABASE_URL || '',
+          supabase_anon_key: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
+          project_label: 'Mode Supabase Online Aktif',
+          runtime_enabled: true,
+          last_tested_at: new Date().toISOString(),
+          last_test_status: 'connected',
+          last_test_message: 'Aplikasi sedang terhubung langsung ke Supabase Online.',
+          updated_at: new Date().toISOString(),
+        },
+        envConfigured: isEnvSupabaseConfigured,
+        backupLogs: [],
+        academicYears,
+      };
+    }
+
+    const [cfgRes, yearsRes] = await Promise.all([
+      apiRequest<{
+        config: SupabaseConnectionConfig;
+        envConfigured: boolean;
+        backupLogs: BackupLogEntry[];
+      }>('/api/admin/supabase-config', {}, token),
+      apiRequest<{
+        academicYears: AcademicYearSummary[];
+        backupLogs: BackupLogEntry[];
+      }>('/api/admin/academic-years', {}, token),
+    ]);
+
+    return {
+      config: cfgRes.config,
+      envConfigured: cfgRes.envConfigured,
+      backupLogs: cfgRes.backupLogs,
+      academicYears: yearsRes.academicYears,
+    };
+  },
+
+  async saveSupabaseConfig(
+    token: string,
+    payload: Partial<SupabaseConnectionConfig>
+  ): Promise<{ config: SupabaseConnectionConfig }> {
+    if (payload.runtime_enabled !== undefined) {
+      setRuntimeSupabasePublicConfig(
+        payload.runtime_enabled && payload.supabase_url && payload.supabase_anon_key
+          ? {
+              url: payload.supabase_url,
+              anonKey: payload.supabase_anon_key,
+              enabled: true,
+            }
+          : null
+      );
+    }
+
+    if (supabase) {
+      return {
+        config: {
+          supabase_url: payload.supabase_url || '',
+          supabase_anon_key: payload.supabase_anon_key || '',
+          project_label: payload.project_label || 'PSB Online Sekolah IAS Al-Jannah',
+          runtime_enabled: Boolean(payload.runtime_enabled),
+          last_tested_at: payload.last_tested_at || new Date().toISOString(),
+          last_test_status: payload.last_test_status || 'connected',
+          last_test_message: payload.last_test_message || 'Konfigurasi browser diperbarui.',
+          updated_at: new Date().toISOString(),
+        },
+      };
+    }
+
+    return apiRequest<{ config: SupabaseConnectionConfig }>(
+      '/api/admin/supabase-config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+      token
+    );
+  },
+
+  async testSupabaseConnection(
+    url: string,
+    anonKey: string
+  ): Promise<{
+    ok: boolean;
+    status: 'connected' | 'schema_missing' | 'error';
+    message: string;
+    tables: SupabaseTableDiagnostic[];
+  }> {
+    return probeSupabaseOnlineConnection(url, anonKey);
+  },
+
+  async runAdminSqlQuery(token: string, query: string): Promise<SqlQueryResult> {
+    if (supabase) {
+      const dash = await this.getAdminDashboard(token);
+      return evaluateReadOnlySql(query, {
+        registrations: dash.registrations as unknown as Array<Record<string, unknown>>,
+        payments: dash.registrations
+          .map((r) => r.payment)
+          .filter(Boolean) as unknown as Array<Record<string, unknown>>,
+        school_settings: [dash.overview.settings] as unknown as Array<Record<string, unknown>>,
+        school_quotas: dash.allQuotas as unknown as Array<Record<string, unknown>>,
+        registration_fees: dash.allFees as unknown as Array<Record<string, unknown>>,
+        announcements: dash.allAnnouncements as unknown as Array<Record<string, unknown>>,
+        profiles: dash.users as unknown as Array<Record<string, unknown>>,
+      });
+    }
+
+    return apiRequest<SqlQueryResult>(
+      '/api/admin/sql-query',
+      {
+        method: 'POST',
+        body: JSON.stringify({ query }),
+      },
+      token
+    );
+  },
+
+  async exportAcademicYearBackup(
+    token: string,
+    academicYear: string,
+    format: 'json' | 'sql' | 'csv',
+    exportedBy: string
+  ): Promise<{
+    filename: string;
+    mimeType: string;
+    content: string;
+    backupLogs?: BackupLogEntry[];
+  }> {
+    if (supabase) {
+      const dash = await this.getAdminDashboard(token);
+      const payments = dash.registrations.map((r) => r.payment).filter(Boolean) as PaymentRecord[];
+      const parentProfiles = dash.registrations
+        .map((r) => r.parent_profile)
+        .filter(Boolean) as ParentProfile[];
+
+      const dataset = filterBackupDatasetByAcademicYear(
+        academicYear,
+        {
+          settings: dash.overview.settings,
+          quotas: dash.allQuotas,
+          fees: dash.allFees,
+          announcements: dash.allAnnouncements,
+          parentProfiles,
+          registrations: dash.registrations,
+          payments,
+          paymentHistory: [],
+          users: dash.users,
+        },
+        exportedBy
+      );
+
+      const safeYearSlug =
+        academicYear === 'ALL' ? 'semua-tahun' : academicYear.replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const dateSlug = new Date().toISOString().slice(0, 10);
+      const filename = `backup-psb-aljannah-${safeYearSlug}-${dateSlug}.${format}`;
+
+      if (format === 'json') {
+        return {
+          filename,
+          mimeType: 'application/json;charset=utf-8',
+          content: buildAcademicYearJsonBackup(dataset),
+        };
+      }
+      if (format === 'sql') {
+        return {
+          filename,
+          mimeType: 'application/sql;charset=utf-8',
+          content: generateAcademicYearSqlBackup(dataset),
+        };
+      }
+      return {
+        filename,
+        mimeType: 'text/csv;charset=utf-8',
+        content: '\uFEFF' + exportRegistrationsToCSV(dataset.registrations),
+      };
+    }
+
+    return apiRequest<{
+      filename: string;
+      mimeType: string;
+      content: string;
+      backupLogs: BackupLogEntry[];
+    }>(
+      `/api/admin/backup?academicYear=${encodeURIComponent(academicYear)}&format=${encodeURIComponent(format)}`,
+      {},
+      token
+    );
   },
 };

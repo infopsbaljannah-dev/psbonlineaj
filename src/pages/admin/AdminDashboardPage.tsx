@@ -3,6 +3,7 @@ import {
   BarChart3,
   CheckCircle2,
   CreditCard,
+  Database,
   Download,
   Eye,
   FileText,
@@ -30,6 +31,7 @@ import {
   PaymentStatusIndicator,
   RegistrationStatusIndicator,
 } from '../../components/StatusText';
+import { SupabaseDatabasePanel } from '../../components/SupabaseDatabasePanel';
 import { useAuth } from '../../contexts/AuthContext';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -49,7 +51,7 @@ import {
   formatCurrencyIDR,
 } from '../../utils/psbLogic';
 
-type AdminTab = 'statistik' | 'pendaftar' | 'verifikasi' | 'pengaturan' | 'akun';
+type AdminTab = 'statistik' | 'pendaftar' | 'verifikasi' | 'pengaturan' | 'akun' | 'database';
 
 interface AdminDashboardPageProps {
   onNavigate: (path: string) => void;
@@ -388,6 +390,7 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
     },
     { id: 'pengaturan', label: 'Pengaturan PSB', icon: Settings },
     { id: 'akun', label: 'Manajemen Akun', icon: ShieldCheck },
+    { id: 'database', label: 'Database Supabase', icon: Database },
   ];
 
   return (
@@ -1368,6 +1371,13 @@ export function AdminDashboardPage({ onNavigate }: AdminDashboardPageProps) {
                     </tbody>
                   </table>
                 </div>
+              )}
+
+              {/* TAB F: PENGATURAN DATABASE SUPABASE */}
+              {activeTab === 'database' && (
+                <SupabaseDatabasePanel
+                  currentAcademicYear={data?.overview.settings.academic_year || '2026/2027'}
+                />
               )}
             </>
           )}

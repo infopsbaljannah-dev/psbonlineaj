@@ -217,3 +217,44 @@ export interface FeeBreakdown {
   items: Array<{ label: string; amount: number }>;
   note: string;
 }
+
+export type SupabaseTestStatus = 'untested' | 'connected' | 'schema_missing' | 'error';
+
+export interface SupabaseConnectionConfig {
+  supabase_url: string;
+  supabase_anon_key: string;
+  project_label: string;
+  runtime_enabled: boolean;
+  last_tested_at: string | null;
+  last_test_status: SupabaseTestStatus;
+  last_test_message: string;
+  updated_at: string;
+}
+
+export interface AcademicYearSummary {
+  academic_year: string;
+  is_current: boolean;
+  registrations_count: number;
+  verified_count: number;
+  payments_count: number;
+  quotas_count: number;
+  fees_count: number;
+}
+
+export interface SqlQueryResult {
+  columns: string[];
+  rows: Array<Record<string, unknown>>;
+  rowCount: number;
+  executionMs: number;
+  notice?: string;
+}
+
+export interface BackupLogEntry {
+  id: string;
+  academic_year: string;
+  format: 'json' | 'sql' | 'csv';
+  filename: string;
+  record_count: number;
+  created_at: string;
+  created_by: string;
+}

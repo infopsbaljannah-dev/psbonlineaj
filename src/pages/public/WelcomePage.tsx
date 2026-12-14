@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Building,
+  Building2,
   Calendar,
   CheckCircle2,
   ClipboardList,
@@ -9,11 +11,13 @@ import {
   GraduationCap,
   Landmark,
   Megaphone,
+  School,
   ShieldCheck,
   Users,
 } from 'lucide-react';
 import { PublicHeader } from '../../components/PublicHeader';
 import { useAuth } from '../../contexts/AuthContext';
+import { useTheme } from '../../contexts/ThemeContext';
 import { psbService } from '../../services/psbService';
 import type { EducationUnit, PublicDashboardOverview } from '../../types/psb';
 import { formatCurrencyIDR } from '../../utils/psbLogic';
@@ -27,7 +31,9 @@ const UNIT_CARDS: Array<{
   title: string;
   subtitle: string;
   description: string;
-  image: string;
+  flatColor: string;
+  lightIconColor: string;
+  BuildingIcon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
   levelsLabel: string;
 }> = [
   {
@@ -36,7 +42,9 @@ const UNIT_CARDS: Array<{
     subtitle: 'Toddler · Playgroup · TK A · TK B · Inklusi',
     description:
       'Membangun fitrah keimanan, kemandirian, motorik, serta kesiapan belajar anak usia dini melalui pendekatan sentra dan alam.',
-    image: '/src/assets/images/unit_pra_dasar_1795838491739.jpg',
+    flatColor: '#FF4DA5',
+    lightIconColor: '#BE185D',
+    BuildingIcon: School,
     levelsLabel: 'Usia 2 – 6 Tahun',
   },
   {
@@ -45,7 +53,9 @@ const UNIT_CARDS: Array<{
     subtitle: 'Kelas 1 – Kelas 6',
     description:
       'Mengintegrasikan Al-Qur’an, sains terapan, literasi bilingual, dan eksplorasi alam untuk fondasi akademik yang kokoh.',
-    image: '/src/assets/images/unit_sd_learning_1795838492755.jpg',
+    flatColor: '#FFC44D',
+    lightIconColor: '#B45309',
+    BuildingIcon: Building,
     levelsLabel: 'Program Reguler & Pindahan',
   },
   {
@@ -54,7 +64,9 @@ const UNIT_CARDS: Array<{
     subtitle: 'Kelas 7 – Kelas 9',
     description:
       'Pembentukan karakter pemimpin muda yang kritis, berakhlak karimah, cakap riset sains, dan aktif dalam proyek sosial.',
-    image: '/src/assets/images/unit_smp_science_1795838492708.jpg',
+    flatColor: '#4DC4FF',
+    lightIconColor: '#0369A1',
+    BuildingIcon: Building2,
     levelsLabel: 'Tahfidz, Sains & Leadership',
   },
   {
@@ -63,7 +75,9 @@ const UNIT_CARDS: Array<{
     subtitle: 'Kelas 10 – Kelas 12',
     description:
       'Menyiapkan lulusan berdaya saing global menuju perguruan tinggi unggulan dengan kematangan spiritual dan wawasan keilmuan.',
-    image: '/src/assets/images/unit_sma_leadership_1795838492183.jpg',
+    flatColor: '#8BC94D',
+    lightIconColor: '#3F6212',
+    BuildingIcon: Landmark,
     levelsLabel: 'Persiapan PTN & Global Campus',
   },
 ];
@@ -100,6 +114,7 @@ function ImageWithFallback({
 
 export function WelcomePage({ onNavigate }: WelcomePageProps) {
   const { user } = useAuth();
+  const { theme } = useTheme();
   const [overview, setOverview] = useState<PublicDashboardOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -243,18 +258,42 @@ export function WelcomePage({ onNavigate }: WelcomePageProps) {
         </div>
 
         <div className="mt-8 grid grid-cols-1 gap-6 md:grid-cols-2">
-          {UNIT_CARDS.map((card) => (
-            <article
-              key={card.unit}
-              className="flex flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white transition-colors hover:border-emerald-300 dark:border-stone-800 dark:bg-[#121D17] dark:hover:border-emerald-700"
-            >
-              <div className="aspect-[4/3] w-full overflow-hidden bg-stone-100 dark:bg-stone-900">
-                <ImageWithFallback
-                  src={card.image}
-                  alt={`Kegiatan belajar unit ${card.title} Sekolah IAS Al-Jannah`}
-                  className="h-full w-full object-cover transition-transform duration-300 hover:scale-[1.02]"
-                />
-              </div>
+          {UNIT_CARDS.map((card) => {
+            const Icon = card.BuildingIcon;
+            return (
+              <article
+                key={card.unit}
+                data-unit-card={card.unit}
+                className="group flex flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white transition-colors hover:border-emerald-300 dark:border-stone-800 dark:bg-[#121D17] dark:hover:border-emerald-700"
+              >
+                <div
+                  className="relative flex h-44 w-full items-center justify-center overflow-hidden"
+                  style={{ backgroundColor: card.flatColor }}
+                >
+                  {/* Dark-mode flat softening layer for comfortable viewing on dark canvas */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 hidden bg-black/20 dark:block"
+                  />
+                  {/* Flat architectural geometric framing */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -left-8 -top-8 h-32 w-32 rounded-2xl bg-black/[0.06] dark:bg-black/[0.14]"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute -bottom-10 -right-6 h-36 w-36 rounded-2xl bg-white/[0.18] dark:bg-black/[0.16]"
+                  />
+
+                  <div className="relative z-10 flex h-20 w-20 items-center justify-center rounded-2xl bg-white/95 shadow-sm transition-transform duration-200 group-hover:scale-105 dark:bg-[#0D1611]/95">
+                    <Icon
+                      className="h-10 w-10"
+                      style={{
+                        color: theme === 'dark' ? card.flatColor : card.lightIconColor,
+                      }}
+                    />
+                  </div>
+                </div>
               <div className="flex flex-1 flex-col p-6">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-stone-500 dark:text-stone-400">
                   <span>{card.subtitle}</span>
@@ -289,7 +328,8 @@ export function WelcomePage({ onNavigate }: WelcomePageProps) {
                 </div>
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       </section>
 

@@ -8,6 +8,7 @@ import { createServer as createViteServer } from 'vite';
 import {
   computePublicOverview,
   enrichRegistration,
+  getDefaultSupabaseConfig,
   hashPassword,
   loadDatabase,
   nextRegistrationNumbers,
@@ -18,6 +19,7 @@ import {
   type StoredUser,
 } from './src/server/store';
 import type {
+  AcademicYearSummary,
   EducationUnit,
   Gender,
   PaymentStatus,
@@ -25,18 +27,27 @@ import type {
   RegistrationPath,
   RegistrationRecord,
   RegistrationStatus,
+  SupabaseTestStatus,
   UserRole,
 } from './src/types/psb';
 import {
   ALLOWED_UPLOAD_EXTENSIONS,
   calculateAgeFromBirthDate,
   calculateRegistrationFee,
+  exportRegistrationsToCSV,
   MAX_UPLOAD_SIZE_BYTES,
   validateEmail,
   validateIndonesianPhone,
   validatePassword,
   validateUsername,
 } from './src/utils/psbLogic';
+import {
+  buildAcademicYearJsonBackup,
+  evaluateReadOnlySql,
+  filterBackupDatasetByAcademicYear,
+  generateAcademicYearSqlBackup,
+  validateSupabaseUrl,
+} from './src/utils/supabaseAdminLogic';
 
 dotenv.config();
 
@@ -1099,6 +1110,204 @@ async function startServer(): Promise<void> {
     }
     saveDatabase(db);
     res.json({ user: sanitizeUser(target) });
+  });
+
+  // ADMIN: SUPABASE DATABASE CONFIG & DIAGNOSTICS
+  app.get('/api/admin/supabase-config', requireAdmin, (_req, res) => {
+    const db = loadDatabase();
+    const config = db.supabase_config || getDefaultSupabaseConfig();
+    const envConfigured = Boolean(
+      process.env.VITE_SUPABASE_URL?.trim() && process.env.VITE_SUPABASE_ANON_KEY?.trim()
+    );
+    res.json({
+      config,
+      envConfigured,
+      backupLogs: db.backup_logs || [],
+    });
+  });
+
+  app.put('/api/admin/supabase-config', requireAdmin, (req: Request, res: Response) => {
+    const rawUrl = String(req.body?.supabase_url || '').trim();
+    const rawAnonKey = String(req.body?.supabase_anon_key || '').trim();
+    const projectLabel = String(req.body?.project_label || 'PSB Online Sekolah IAS Al-Jannah').trim();
+    const runtimeEnabled = Boolean(req.body?.runtime_enabled);
+    const lastTestedAt = req.body?.last_tested_at ? String(req.body.last_tested_at) : null;
+    const rawTestStatus = String(req.body?.last_test_status || 'untested');
+    const lastTestStatus: SupabaseTestStatus = ['untested', 'connected', 'schema_missing', 'error'].includes(
+      rawTestStatus
+    )
+      ? (rawTestStatus as SupabaseTestStatus)
+      : 'untested';
+    const lastTestMessage = String(req.body?.last_test_message || '').trim();
+
+    let normalizedUrl = '';
+    if (rawUrl) {
+      const urlCheck = validateSupabaseUrl(rawUrl);
+      if (!urlCheck.valid) {
+        res.status(400).json({ error: urlCheck.error });
+        return;
+      }
+      normalizedUrl = urlCheck.normalized;
+    }
+
+    if (runtimeEnabled && (!normalizedUrl || !rawAnonKey)) {
+      res.status(400).json({
+        error: 'Project URL dan Anon/Public Key wajib diisi sebelum mengaktifkan mode koneksi Supabase.',
+      });
+      return;
+    }
+
+    const db = loadDatabase();
+    const now = new Date().toISOString();
+    db.supabase_config = {
+      supabase_url: normalizedUrl,
+      supabase_anon_key: rawAnonKey,
+      project_label: projectLabel || 'PSB Online Sekolah IAS Al-Jannah',
+      runtime_enabled: runtimeEnabled,
+      last_tested_at: lastTestedAt,
+      last_test_status: lastTestStatus,
+      last_test_message:
+        lastTestMessage || 'Konfigurasi koneksi Supabase disimpan pada server administrator.',
+      updated_at: now,
+    };
+    saveDatabase(db);
+
+    res.json({ config: db.supabase_config });
+  });
+
+  // ADMIN: SAFE READ-ONLY SQL SELECT RUNNER
+  app.post('/api/admin/sql-query', requireAdmin, (req: Request, res: Response) => {
+    const query = String(req.body?.query || '');
+    const db = loadDatabase();
+    try {
+      const result = evaluateReadOnlySql(query, {
+        registrations: db.registrations as unknown as Array<Record<string, unknown>>,
+        payments: db.payments as unknown as Array<Record<string, unknown>>,
+        payment_status_history: db.payment_history as unknown as Array<Record<string, unknown>>,
+        parent_profiles: db.parent_profiles as unknown as Array<Record<string, unknown>>,
+        school_settings: [db.school_settings] as unknown as Array<Record<string, unknown>>,
+        school_quotas: db.school_quotas as unknown as Array<Record<string, unknown>>,
+        registration_fees: db.registration_fees as unknown as Array<Record<string, unknown>>,
+        announcements: db.announcements as unknown as Array<Record<string, unknown>>,
+        profiles: db.users.map(sanitizeUser) as unknown as Array<Record<string, unknown>>,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Query SQL gagal dijalankan.',
+      });
+    }
+  });
+
+  // ADMIN: ACADEMIC YEARS SUMMARY & BACKUP PER TAHUN AJARAN
+  app.get('/api/admin/academic-years', requireAdmin, (_req, res) => {
+    const db = loadDatabase();
+    const yearSet = new Set<string>();
+    yearSet.add(db.school_settings.academic_year);
+    for (const q of db.school_quotas) yearSet.add(q.academic_year);
+    for (const f of db.registration_fees) yearSet.add(f.academic_year);
+    for (const r of db.registrations) yearSet.add(r.academic_year);
+
+    const summaries: AcademicYearSummary[] = Array.from(yearSet)
+      .filter(Boolean)
+      .sort((a, b) => b.localeCompare(a))
+      .map((year) => {
+        const regs = db.registrations.filter((r) => r.academic_year === year);
+        const regIds = new Set(regs.map((r) => r.id));
+        const pays = db.payments.filter((p) => regIds.has(p.registration_id));
+        const verifiedCount = regs.filter((r) => {
+          const p = pays.find((item) => item.registration_id === r.id);
+          return (
+            p?.payment_status === 'verified' ||
+            r.registration_status === 'verified' ||
+            r.registration_status === 'accepted'
+          );
+        }).length;
+
+        return {
+          academic_year: year,
+          is_current: year === db.school_settings.academic_year,
+          registrations_count: regs.length,
+          verified_count: verifiedCount,
+          payments_count: pays.length,
+          quotas_count: db.school_quotas.filter((q) => q.academic_year === year).length,
+          fees_count: db.registration_fees.filter((f) => f.academic_year === year).length,
+        };
+      });
+
+    res.json({
+      academicYears: summaries,
+      backupLogs: db.backup_logs || [],
+    });
+  });
+
+  app.get('/api/admin/backup', requireAdmin, (req: AuthenticatedRequest, res) => {
+    const academicYear = String(req.query.academicYear || '').trim();
+    const format = String(req.query.format || 'json').toLowerCase();
+    if (!academicYear) {
+      res.status(400).json({ error: 'Parameter tahun ajaran wajib dipilih.' });
+      return;
+    }
+    if (format !== 'json' && format !== 'sql' && format !== 'csv') {
+      res.status(400).json({ error: 'Format backup harus json, sql, atau csv.' });
+      return;
+    }
+
+    const db = loadDatabase();
+    const dataset = filterBackupDatasetByAcademicYear(
+      academicYear,
+      {
+        settings: db.school_settings,
+        quotas: db.school_quotas,
+        fees: db.registration_fees,
+        announcements: db.announcements,
+        parentProfiles: db.parent_profiles,
+        registrations: db.registrations,
+        payments: db.payments,
+        paymentHistory: db.payment_history,
+        users: db.users.map(sanitizeUser),
+      },
+      req.authUser!.username
+    );
+
+    const safeYearSlug = academicYear === 'ALL' ? 'semua-tahun' : academicYear.replace(/[^a-zA-Z0-9_-]+/g, '-');
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const filename = `backup-psb-aljannah-${safeYearSlug}-${dateSlug}.${format}`;
+
+    let content = '';
+    let mimeType = 'application/json;charset=utf-8';
+    if (format === 'json') {
+      content = buildAcademicYearJsonBackup(dataset);
+    } else if (format === 'sql') {
+      content = generateAcademicYearSqlBackup(dataset);
+      mimeType = 'application/sql;charset=utf-8';
+    } else {
+      const enriched = dataset.registrations.map((r) => enrichRegistration(db, r));
+      content = '\uFEFF' + exportRegistrationsToCSV(enriched);
+      mimeType = 'text/csv;charset=utf-8';
+    }
+
+    if (!Array.isArray(db.backup_logs)) db.backup_logs = [];
+    const logEntry = {
+      id: `bkp-${crypto.randomUUID()}`,
+      academic_year: academicYear,
+      format: format as 'json' | 'sql' | 'csv',
+      filename,
+      record_count: dataset.registrations.length,
+      created_at: new Date().toISOString(),
+      created_by: req.authUser!.username,
+    };
+    db.backup_logs.unshift(logEntry);
+    db.backup_logs = db.backup_logs.slice(0, 20);
+    saveDatabase(db);
+
+    res.json({
+      filename,
+      mimeType,
+      content,
+      logEntry,
+      backupLogs: db.backup_logs,
+    });
   });
 
   // Vite / Static serving

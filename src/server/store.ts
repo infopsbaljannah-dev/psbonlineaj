@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   Announcement,
+  BackupLogEntry,
   EducationUnit,
   ParentProfile,
   PaymentRecord,
@@ -14,6 +15,7 @@ import type {
   RegistrationRecord,
   SchoolQuota,
   SchoolSettings,
+  SupabaseConnectionConfig,
   UserProfile,
 } from '../types/psb';
 import { formatPaymentNumber, formatRegistrationNumber } from '../utils/psbLogic';
@@ -35,6 +37,21 @@ export interface PersistedDatabase {
   registration_fees: RegistrationFeeConfig[];
   announcements: Announcement[];
   used_idempotency_keys: string[];
+  supabase_config?: SupabaseConnectionConfig;
+  backup_logs?: BackupLogEntry[];
+}
+
+export function getDefaultSupabaseConfig(): SupabaseConnectionConfig {
+  return {
+    supabase_url: '',
+    supabase_anon_key: '',
+    project_label: 'PSB Online Sekolah IAS Al-Jannah',
+    runtime_enabled: false,
+    last_tested_at: null,
+    last_test_status: 'untested',
+    last_test_message: 'Belum dilakukan uji koneksi ke database online Supabase.',
+    updated_at: new Date().toISOString(),
+  };
 }
 
 export const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -429,6 +446,8 @@ function buildSeedDatabase(): PersistedDatabase {
     registration_fees: fees,
     announcements,
     used_idempotency_keys: [],
+    supabase_config: getDefaultSupabaseConfig(),
+    backup_logs: [],
   };
 }
 
