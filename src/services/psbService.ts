@@ -194,6 +194,31 @@ function parseStorageLocation(rawPath: string): { bucket: string; objectPath: st
   return { bucket: 'payment-proofs', objectPath: rawPath };
 }
 
+async function confirmParentAuthInSupabase(token: string, userId: string): Promise<void> {
+  if (!supabase || !userId) return;
+  try {
+    const { error: rpcErr } = await supabase.rpc('admin_confirm_parent_auth', {
+      target_user_id: userId,
+    });
+    if (!rpcErr) return;
+  } catch {
+    // Fallback to optional server service-role confirmation endpoint below
+  }
+
+  try {
+    await fetch('/api/admin/supabase/confirm-user', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ userId }),
+    });
+  } catch {
+    // Non-fatal: trigger on registrations/payments or Migrasi 003 handles DB-side confirmation
+  }
+}
+
 export const psbService = {
   isSupabaseMode(): boolean {
     return isSupabaseConfigured && supabase !== null;
@@ -326,7 +351,7 @@ export const psbService = {
         const msg = (authErr?.message || '').toLowerCase();
         if (msg.includes('email not confirmed')) {
           throw new Error(
-            'Email akun belum dikonfirmasi pada Supabase Auth. Nonaktifkan "Confirm email" di Supabase Dashboard → Authentication → Providers → Email atau konfirmasi akun melalui menu Users.'
+            'Akun belum terkonfirmasi otomatis di Supabase Auth. Pastikan administrator sudah menjalankan skrip "Migrasi 003: Auto-Konfirmasi Akun Ortu Tanpa Email" pada menu Admin → Database Supabase → SQL Editor (sekali saja), lalu coba login kembali.'
           );
         }
         throw new Error('Email/username atau password salah.');
@@ -612,7 +637,7 @@ export const psbService = {
           email: payload.email.trim(),
           password: payload.password || '',
           options: {
-            data: { username: payload.username.trim() },
+            data: { username: payload.username.trim(), role: 'parent', psb_signup: true },
           },
         });
         if (signUpErr || !signUpData.user) {
@@ -638,6 +663,10 @@ export const psbService = {
                   'Email ini sudah terdaftar dan memiliki data pendaftaran. Silakan masuk melalui Login Orang Tua.'
                 );
               }
+            } else if ((recErr?.message || '').toLowerCase().includes('email not confirmed')) {
+              throw new Error(
+                'Email ini sudah terdaftar tetapi belum terkonfirmasi di database Supabase. Pastikan Admin sudah menjalankan "Migrasi 003: Auto-Konfirmasi Akun Ortu" di menu Admin → Database Supabase → SQL Editor.'
+              );
             } else {
               throw new Error(
                 'Email ini sudah terdaftar di Supabase. Silakan masuk (Login Orang Tua) terlebih dahulu lalu lanjutkan pendaftaran.'
@@ -650,9 +679,20 @@ export const psbService = {
           userId = signUpData.user.id;
           activeSessionToken = signUpData.session?.access_token || '';
           if (!activeSessionToken) {
-            throw new Error(
-              'Akun berhasil dibuat, namun Supabase Auth masih mewajibkan konfirmasi email. Nonaktifkan opsi "Confirm email" di Supabase Dashboard → Authentication → Providers → Email agar pendaftaran tersimpan langsung.'
-            );
+            // Trigger 003 otomatis mengisi email_confirmed_at saat insert auth.users; coba sign-in langsung
+            const { data: autoSignIn, error: autoSignInErr } =
+              await supabase.auth.signInWithPassword({
+                email: payload.email.trim(),
+                password: payload.password || '',
+              });
+            if (!autoSignInErr && autoSignIn.session?.access_token) {
+              activeSessionToken = autoSignIn.session.access_token;
+              userId = autoSignIn.user?.id || userId;
+            } else {
+              throw new Error(
+                'Akun dibuat tetapi Supabase Auth belum mengizinkan sesi langsung. Jalankan skrip "Migrasi 003: Auto-Konfirmasi Akun Ortu" sekali di Admin → Database Supabase → SQL Editor agar pendaftar tidak perlu konfirmasi email manual.'
+              );
+            }
           }
         }
       } else {
@@ -1231,6 +1271,7 @@ export const psbService = {
           .from('profiles')
           .update({ is_active: true })
           .eq('id', updatedReg.parent_user_id);
+        await confirmParentAuthInSupabase(token, updatedReg.parent_user_id);
       }
 
       await supabase.from('payment_status_history').insert({
@@ -1274,6 +1315,7 @@ export const psbService = {
       if (!data) throw new Error('Data pendaftaran tidak ditemukan atau hak akses admin diperlukan.');
       if ((registration_status === 'verified' || registration_status === 'accepted') && data.parent_user_id) {
         await supabase.from('profiles').update({ is_active: true }).eq('id', data.parent_user_id);
+        await confirmParentAuthInSupabase(token, data.parent_user_id);
         if (options?.verify_payment) {
           const { data: userRes } = await supabase.auth.getUser();
           const { data: payRow } = await supabase
@@ -1334,6 +1376,8 @@ export const psbService = {
         .maybeSingle();
       if (uErr) throw new Error(formatSupabaseReadableError(uErr, 'Gagal mengaktifkan akun pengguna.'));
       if (!updatedUser) throw new Error('Profil pengguna tidak ditemukan.');
+
+      await confirmParentAuthInSupabase(token, userId);
 
       const { data: regs } = await supabase
         .from('registrations')

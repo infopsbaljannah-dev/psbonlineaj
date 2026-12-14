@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createClient } from '@supabase/supabase-js';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import multer from 'multer';
@@ -1543,6 +1544,69 @@ async function startServer(): Promise<void> {
 
     saveDatabase(db);
     res.json({ user: sanitizeUser(target), updatedCount });
+  });
+
+  // ADMIN (SUPABASE MODE): OPTIONAL SERVER-SIDE EMAIL CONFIRMATION VIA SERVICE ROLE KEY
+  app.post('/api/admin/supabase/confirm-user', async (req: Request, res: Response) => {
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+    const db = loadDatabase();
+    const supabaseUrl =
+      process.env.VITE_SUPABASE_URL?.trim() || db.supabase_config?.supabase_url?.trim() || '';
+
+    if (!serviceRoleKey || !supabaseUrl) {
+      res.json({ confirmedViaServiceRole: false });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Token sesi administrator diperlukan.' });
+      return;
+    }
+
+    const callerJwt = authHeader.slice(7).trim();
+    const targetUserId = String(req.body?.userId || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(targetUserId)) {
+      res.status(400).json({ error: 'ID pengguna Supabase tidak valid.' });
+      return;
+    }
+
+    try {
+      const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+
+      const { data: callerAuth, error: callerErr } = await supabaseAdmin.auth.getUser(callerJwt);
+      if (callerErr || !callerAuth.user) {
+        res.status(401).json({ error: 'Sesi administrator Supabase tidak valid.' });
+        return;
+      }
+
+      const { data: callerProfile } = await supabaseAdmin
+        .from('profiles')
+        .select('role, is_active')
+        .eq('id', callerAuth.user.id)
+        .maybeSingle();
+
+      if (!callerProfile || callerProfile.role !== 'admin' || !callerProfile.is_active) {
+        res.status(403).json({ error: 'Akses ditolak. Hanya administrator aktif yang diizinkan.' });
+        return;
+      }
+
+      const { error: updErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
+        email_confirm: true,
+      });
+      if (updErr) {
+        res.status(400).json({ error: updErr.message });
+        return;
+      }
+
+      res.json({ confirmedViaServiceRole: true });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal mengkonfirmasi akun Supabase.',
+      });
+    }
   });
 
   // ADMIN: ACCOUNT MANAGEMENT

@@ -259,10 +259,100 @@ begin
 end;
 $$;
 
+create or replace function public.auto_confirm_psb_auth_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if new.email_confirmed_at is null then
+    new.email_confirmed_at := now();
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_auto_confirm_psb_auth_user on auth.users;
+create trigger trg_auto_confirm_psb_auth_user
+  before insert on auth.users
+  for each row execute function public.auto_confirm_psb_auth_user();
+
 drop trigger if exists on_auth_user_created on auth.users;
 create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_auth_user();
+
+create or replace function public.admin_confirm_parent_auth(target_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if not public.is_admin() then
+    raise exception 'Hanya administrator yang diizinkan mengkonfirmasi akun orang tua.';
+  end if;
+
+  update auth.users
+  set email_confirmed_at = coalesce(email_confirmed_at, now())
+  where id = target_user_id
+    and email_confirmed_at is null;
+end;
+$$;
+
+create or replace function public.confirm_auth_on_registration_verified()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  if new.registration_status in ('verified', 'accepted') and new.parent_user_id is not null then
+    update auth.users
+    set email_confirmed_at = coalesce(email_confirmed_at, now())
+    where id = new.parent_user_id
+      and email_confirmed_at is null;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_confirm_auth_on_registration_verified on public.registrations;
+create trigger trg_confirm_auth_on_registration_verified
+  after insert or update of registration_status on public.registrations
+  for each row execute function public.confirm_auth_on_registration_verified();
+
+create or replace function public.confirm_auth_on_payment_verified()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+declare
+  v_parent_user_id uuid;
+begin
+  if new.payment_status = 'verified' then
+    select r.parent_user_id into v_parent_user_id
+    from public.registrations r
+    where r.id = new.registration_id
+    limit 1;
+
+    if v_parent_user_id is not null then
+      update auth.users
+      set email_confirmed_at = coalesce(email_confirmed_at, now())
+      where id = v_parent_user_id
+        and email_confirmed_at is null;
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_confirm_auth_on_payment_verified on public.payments;
+create trigger trg_confirm_auth_on_payment_verified
+  after insert or update of payment_status on public.payments
+  for each row execute function public.confirm_auth_on_payment_verified();
 
 -- Lookup email by username securely for login with username
 create or replace function public.resolve_login_email(identifier text)
@@ -698,6 +788,7 @@ grant select, insert, update, delete on
 to authenticated;
 grant usage, select on sequence public.registration_number_seq, public.payment_number_seq to authenticated;
 grant execute on function public.create_registration_with_payment(jsonb) to authenticated;
+grant execute on function public.admin_confirm_parent_auth(uuid) to authenticated;
 
 -- Sinkronkan auth.users yang belum memiliki baris di public.profiles (mencegah "Cannot coerce the result to a single JSON object")
 insert into public.profiles (id, email, username, role, is_active)

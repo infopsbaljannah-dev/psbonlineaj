@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import initialSchemaSql from '../../supabase/migrations/001_initial_schema.sql?raw';
 import dossierMigrationSql from '../../supabase/migrations/002_post_verification_dossier.sql?raw';
+import autoConfirmMigrationSql from '../../supabase/migrations/003_auto_confirm_parent_auth.sql?raw';
 import seedSql from '../../supabase/seed.sql?raw';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -88,6 +89,12 @@ const SQL_TEMPLATES: Array<{
     label: 'Migrasi 002: Kelengkapan Data Siswa, Kesehatan, Dokumen & Login (002_post_verification_dossier.sql)',
     category: 'Migrasi Supabase',
     sql: dossierMigrationSql,
+  },
+  {
+    id: 'mig-auto-confirm-003',
+    label: 'Migrasi 003: Auto-Konfirmasi Akun Ortu Tanpa Email (003_auto_confirm_parent_auth.sql)',
+    category: 'Migrasi Supabase',
+    sql: autoConfirmMigrationSql,
   },
   {
     id: 'mig-seed',
@@ -290,6 +297,17 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
 
   const handleOpenPermissionFixSql = () => {
     const tpl = SQL_TEMPLATES.find((t) => t.id === 'mig-fix-perm');
+    if (tpl) {
+      setSelectedTemplateId(tpl.id);
+      setSqlText(tpl.sql);
+      setSqlError(null);
+      setSqlResult(null);
+    }
+    setSubTab('sql');
+  };
+
+  const handleOpenAutoConfirmSql = () => {
+    const tpl = SQL_TEMPLATES.find((t) => t.id === 'mig-auto-confirm-003');
     if (tpl) {
       setSelectedTemplateId(tpl.id);
       setSqlText(tpl.sql);
@@ -626,6 +644,26 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
                 )}
               </div>
               <p className="mt-1 text-stone-600 dark:text-stone-300">{config.last_test_message}</p>
+            </div>
+
+            {/* Direct Admin Verification Without Manual Supabase Auth Confirmation */}
+            <div className="flex flex-col gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 text-xs sm:flex-row sm:items-center sm:justify-between dark:border-emerald-900/70 dark:bg-emerald-950/30">
+              <div className="space-y-1">
+                <p className="font-bold text-emerald-950 dark:text-emerald-200">
+                  Verifikasi Orang Tua Langsung dari Menu Admin (Tanpa Konfirmasi Manual di Supabase Auth)
+                </p>
+                <p className="text-emerald-900/80 dark:text-emerald-200/80">
+                  Jalankan <strong>Migrasi 003</strong> sekali di SQL Editor Supabase agar pendaftar baru otomatis terkonfirmasi dan orang tua dapat langsung login begitu diverifikasi di Menu Admin.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenAutoConfirmSql}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-emerald-800 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-900 dark:bg-emerald-700 dark:hover:bg-emerald-600"
+              >
+                <FileCode2 className="h-3.5 w-3.5" />
+                <span>Buka SQL Migrasi 003</span>
+              </button>
             </div>
           </form>
 
@@ -1115,20 +1153,20 @@ export function SupabaseDatabasePanel({ currentAcademicYear }: SupabaseDatabaseP
 
             <li className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
               <p className="text-sm font-bold text-stone-950 dark:text-stone-50">
-                02. Jalankan Skrip Tabel, RLS, Sequence &amp; Bucket Storage
+                02. Jalankan Skrip Tabel, RLS, Auto-Konfirmasi &amp; Storage
               </p>
               <p className="mt-1">
                 Buka tab <strong>SQL Editor</strong> di panel ini, pilih template{' '}
-                <strong>Migrasi: Skema Lengkap, RLS, RPC &amp; Storage (001_initial_schema.sql)</strong>, klik <strong>Salin SQL</strong>, lalu jalankan di <strong>Supabase Dashboard → SQL Editor → New query</strong>. Setelah berhasil, ulangi dengan template <strong>seed.sql</strong>.
+                <strong>Migrasi: Skema Lengkap, RLS, RPC &amp; Storage (001_initial_schema.sql)</strong>, klik <strong>Salin SQL</strong>, lalu jalankan di <strong>Supabase Dashboard → SQL Editor → New query</strong>. Setelah berhasil, jalankan <strong>Migrasi 002</strong>, <strong>Migrasi 003 (Auto-Konfirmasi Akun Ortu)</strong>, dan <strong>seed.sql</strong>.
               </p>
             </li>
 
             <li className="rounded-xl border border-stone-200 p-4 dark:border-stone-800">
               <p className="text-sm font-bold text-stone-950 dark:text-stone-50">
-                03. Konfigurasi Authentication &amp; Storage Bucket
+                03. Verifikasi Langsung dari Menu Admin (Tanpa Konfirmasi User Supabase)
               </p>
               <p className="mt-1">
-                Di Dashboard Supabase, pastikan <strong>Authentication → Providers → Email</strong> aktif dan tambahkan domain aplikasi pada <strong>Authentication → URL Configuration → Redirect URLs</strong>. Pastikan bucket privat <strong>payment-proofs</strong> berstatus <strong>Private</strong>.
+                Setelah <strong>Migrasi 003</strong> dijalankan di SQL Editor Supabase, administrator tidak perlu lagi membuka menu <strong>Authentication → Users / Providers</strong> untuk mengkonfirmasi email orang tua secara manual. Cukup klik <strong>Verifikasi</strong> di Menu Admin maka orang tua dapat langsung login. Pastikan bucket privat <strong>payment-proofs</strong> dan <strong>student-documents</strong> berstatus <strong>Private</strong>.
               </p>
             </li>
 
